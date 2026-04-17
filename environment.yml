@@ -1,0 +1,30 @@
+name: cs731
+channels:
+  - pytorch
+  - nvidia
+  - conda-forge
+  - defaults
+
+dependencies:
+  - python=3.9
+  - pip
+  - pytorch=2.2.1
+  - torchvision=0.17.1
+  - torchaudio=2.2.1
+  - pytorch-cuda=12.1
+  - pip:
+      - numpy==1.26.4
+      - opencv-python==4.7.0.72
+      - pillow==11.1.0
+      - timm==1.0.26
+      - ultralytics==8.4.36
+      - tqdm==4.67.3
+      - python-dotenv==1.2.1
+      - PyYAML==6.0.2
+      - requests==2.32.5
+      - python-docx==1.2.0
+      - sounddevice==0.5.5
+      - soundfile==0.13.1
+      - faster-whisper==1.2.1
+      - kokoro==0.7.16
+      - openai==2.31.0

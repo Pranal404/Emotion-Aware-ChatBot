@@ -1,0 +1,34 @@
+openrouter:
+  textmodel: openrouter/free
+
+voice:
+  backend: local
+  recordseconds: 8
+  samplerate: 16000
+  outputsamplerate: 48000
+
+  local:
+    sttmodel: base.en
+    sttdevice: cpu
+    sttcompute: int8
+    kokorolang: a
+    kokorovoice: af_heart
+
+  openrouter:
+    sttmodel: openai/gpt-4o-mini-transcribe
+    ttsmodel: openai/gpt-4o-mini-tts
+    ttsvoice: alloy
+    ttsformat: wav
+
+scoring:
+  mode: russell
+
+emotion:
+  checkpointpath: Modelweights/convnextv2/checkpoints/3.pt
+  yoloweightspath: Modelweights/Yolo/yolov8n-face.pt
+  cameraindex: 0
+  display: true
+  smoothingwindow: 15
+
+export:
+  outputdir: Results/sessions
