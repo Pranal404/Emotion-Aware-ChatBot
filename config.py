@@ -1,143 +1,189 @@
 """
 Configuration helper for the emotion-aware journaling assistant.
 
-Step-by-step role of this file:
-1. Find the project folder that contains this file.
-2. Load private secrets from `.env`, such as the OpenRouter API key.
-3. Load non-secret settings from `config.yml`, such as model names and paths.
-4. Provide `Get(...)` for normal nested YAML values.
-5. Provide `Secret(...)` for environment variables and `.env` secrets.
+What this file does:
+1. Find the project root folder by using the location of this file.
+2. Load private values from `.env` by calling `load_dotenv(...)`.
+3. Load non-secret values from `config.yml`.
+4. Give the rest of the project a very small API:
+   - `Get(...)` for normal config values.
+   - `Secret(...)` for API keys and other private values.
+   - `ResolvePath(...)` so relative paths inside `config.yml` become absolute paths.
 
 Why this file exists:
-- The rest of the app should not hard-code model names, checkpoint paths, or API keys.
-- `config.yml` can be shown or shared because it should only contain normal settings.
-- `.env` should stay private because it contains secrets.
+- The rest of the project should not hard-code model paths, output folders, or API keys.
+- Putting config logic in one place makes the app easier to understand.
+- It also makes the other files shorter because they can ask this file for what they need.
 
-How it connects to the pipeline:
-- `EmotionTracker.py` reads checkpoint paths and camera settings from here.
-- `VoiceEngine.py` reads voice backend, recording duration, and speech model settings from here.
-- `ScoreEngine.py` reads the selected scoring mode from here.
-- `LLMClient.py` reads the OpenRouter model and API key through here.
-- `JournalExporter.py` reads the export folder through here.
+Python syntax notes used in this file:
+- Triple quotes `\"\"\" ... \"\"\"` create a multi-line string. Here we use that as a file-level explanation.
+- `import ...` brings a library into this file so we can use it later.
+- `class Config:` defines a class. A class groups related data and functions together.
+- `def Name(...):` defines a function or method.
+- `self` means "this current object". Python uses it to let one method read data stored by another method.
+- `if ...:` starts a conditional block.
+- `return ...` sends a value back to the caller.
 """
 
-# Import os so the code can build file paths and read environment variables.
+# Import `os` so this file can build paths and read environment variables.
 import os
 
-# Import yaml so Python can parse the `config.yml` settings file.
+# Import `yaml` so Python can parse the human-readable `config.yml` file.
 import yaml
 
-# Import load_dotenv so values inside `.env` become available through os.getenv.
+# Import `load_dotenv` so values inside `.env` become available through `os.getenv(...)`.
 from dotenv import load_dotenv
 
 
-# Compute the absolute folder path that contains this `config.py` file.
-# This is needed so config loading works even if the terminal starts somewhere else.
-basedir = os.path.dirname(os.path.abspath(__file__))
+# `os.path.abspath(__file__)` gives the absolute path to this file.
+# `os.path.dirname(...)` then removes the filename and keeps only the folder path.
+# We store that folder path in `BaseDir` because many other paths are relative to the project root.
+BaseDir = os.path.dirname(os.path.abspath(__file__))
 
-# Load `/home/pranal/SHRIProject/.env` into environment variables.
-# This keeps secrets separate from `config.yml`.
-load_dotenv(os.path.join(basedir, ".env"))
+# Build the full path to the `.env` file by joining the project folder and the filename.
+EnvPath = os.path.join(BaseDir, ".env")
+
+# Load values from `.env` into the current process environment.
+# If `.env` does not exist, `load_dotenv(...)` simply does nothing, which is safe.
+load_dotenv(EnvPath)
 
 
+# Define a small configuration class used by the rest of the project.
 class Config:
     """
-    Small configuration reader used by all other project files.
+    Small configuration reader for the whole application.
 
-    What this class does:
-    - Loads YAML settings once when the object is created.
-    - Lets other files ask for nested config values using dot paths.
-    - Lets other files ask for secrets using environment variable names.
+    What this class stores:
+    - `self.Path`: the full path to the YAML file being used.
+    - `self.Data`: the parsed YAML data as a Python dictionary.
 
-    Why the class is simple:
-    - The project is easier to understand if config access is predictable.
-    - Every module can create `Config()` and read from the same `config.yml`.
+    Why this class is intentionally small:
+    - A simple project is easier to debug than a "smart" config system.
+    - Every runtime file can create `Config()` and ask for exactly the setting it needs.
     """
 
-    def __init__(self, path=None):
+    # `__init__` is the Python constructor.
+    # Python calls it automatically when we create an object like `Config()`.
+    def __init__(self, Path=None):
         """
-        Create a Config object and load YAML data.
+        Create a Config object and load YAML settings.
 
         Parameters:
-        - path: optional custom YAML file path.
+        - `Path`: an optional custom path to a YAML file.
 
-        Why:
-        - Normal app code uses the default `config.yml`.
-        - Tests or experiments could pass a different file if needed.
+        How this works:
+        - If the caller does not pass a path, this method uses `config.yml` in the project root.
+        - Then it reads the YAML file and stores the parsed result in `self.Data`.
         """
 
-        # If no custom YAML path is passed, use the project's default config file.
-        if path is None:
-            # Build `/home/pranal/SHRIProject/config.yml` from the project folder path.
-            path = os.path.join(basedir, "config.yml")
+        # If the caller did not pass a custom YAML path, use the default `config.yml`.
+        if Path is None:
+            Path = os.path.join(BaseDir, "config.yml")
 
-        # Store the path so it can be inspected later if debugging is needed.
-        self.path = path
+        # Save the selected YAML path on the object so other methods can inspect it if needed.
+        self.Path = Path
 
-        # Load YAML into a Python dictionary and store it on the object.
-        self.data = self.Loadyaml(path)
+        # Load the YAML file and store the parsed dictionary on the object.
+        self.Data = self.LoadYaml(Path)
 
-    def Loadyaml(self, path):
+    # Define a method that reads one YAML file and returns a Python dictionary.
+    def LoadYaml(self, Path):
         """
-        Read a YAML file and return its contents as a dictionary.
+        Read a YAML file and return its contents.
 
-        Why:
-        - YAML is easier to edit than Python code for model names, paths, and settings.
+        Parameters:
+        - `Path`: full path to the YAML file.
 
-        How:
-        - If the file is missing, return an empty dictionary.
-        - If the file exists, parse it safely with `yaml.safe_load`.
+        Python syntax notes:
+        - `with open(...) as File:` opens a file and closes it automatically when the block ends.
+        - `yaml.safe_load(...)` converts YAML text into Python data safely.
         """
 
-        # If the YAML file does not exist, return an empty config instead of crashing.
-        if not os.path.exists(path):
+        # If the YAML file does not exist, return an empty dictionary instead of crashing.
+        if not os.path.exists(Path):
             return {}
 
-        # Open the YAML file as text using UTF-8 encoding.
-        with open(path, "r", encoding="utf-8") as f:
-            # Convert YAML text into Python data; if the file is empty, use `{}`.
-            return yaml.safe_load(f) or {}
+        # Open the YAML file using UTF-8 text encoding.
+        with open(Path, "r", encoding="utf-8") as File:
 
-    def Get(self, keypath, default=None):
+            # Parse the YAML text.
+            # If the file is empty, `yaml.safe_load(...)` returns `None`,
+            # so `or {}` makes sure we still return a dictionary.
+            return yaml.safe_load(File) or {}
+
+    # Define a method that reads a normal, non-secret config value from YAML.
+    def Get(self, KeyPath, Default=None):
         """
-        Read a normal config value from nested YAML data.
+        Read one nested YAML value using dot notation.
 
         Example:
-        - `Get("voice.local.sttmodel", "base.en")`
-        - This means: data["voice"]["local"]["sttmodel"].
+        - `Get("voice.backend", "local")`
 
-        Why:
-        - Dot paths are simpler to use across the project than repeated dictionary indexing.
-        - A default value prevents crashes when a setting is missing.
+        How this works:
+        - Split `"voice.backend"` into `["voice", "backend"]`.
+        - Walk through the nested dictionary one key at a time.
+        - If any key is missing, return the provided default value.
         """
 
-        # Start at the full YAML dictionary.
-        current = self.data
+        # Start from the full YAML dictionary.
+        Current = self.Data
 
-        # Split a key path like `"voice.local.sttmodel"` into individual keys.
-        for key in keypath.split("."):
-            # If the current level is not a dictionary, the path cannot continue.
-            if not isinstance(current, dict):
-                return default
+        # `split(".")` breaks a string like `"voice.backend"` into separate pieces.
+        for Key in KeyPath.split("."):
 
-            # If this key is missing, return the safe fallback value.
-            if key not in current:
-                return default
+            # If the current level is not a dictionary, the path cannot continue safely.
+            if not isinstance(Current, dict):
+                return Default
+
+            # If the next key is missing, return the default value instead of crashing.
+            if Key not in Current:
+                return Default
 
             # Move one level deeper into the nested dictionary.
-            current = current[key]
+            Current = Current[Key]
 
         # Return the final value found at the end of the path.
-        return current
+        return Current
 
-    def Secret(self, key, default=None):
+    # Define a method that reads a secret from environment variables.
+    def Secret(self, Key, Default=None):
         """
-        Read a secret from environment variables or the loaded `.env` file.
+        Read a secret value from the environment.
 
-        Why:
-        - API keys should not be stored in `config.yml`.
-        - `os.getenv` reads values loaded by `load_dotenv`.
+        Why this is separate from `Get(...)`:
+        - Secrets such as API keys should not live inside `config.yml`.
+        - `.env` values are loaded into the environment, so `os.getenv(...)` can read them.
         """
 
-        # Return the environment value if it exists; otherwise return the default.
-        return os.getenv(key, default)
+        # Return the environment value if it exists; otherwise return the caller's default.
+        return os.getenv(Key, Default)
+
+    # Define a helper that turns config paths into absolute paths.
+    def ResolvePath(self, Value, Default=None):
+        """
+        Convert a possibly-relative path into an absolute project path.
+
+        Parameters:
+        - `Value`: the path from config or caller input.
+        - `Default`: fallback value if `Value` is empty.
+
+        How this works:
+        - If the caller passed nothing, use the default.
+        - If the path is already absolute, keep it.
+        - If the path is relative, join it to the project root folder.
+        """
+
+        # If `Value` is empty or false-like, use the provided default instead.
+        if not Value:
+            Value = Default
+
+        # If we still do not have a usable path, return `None`.
+        if not Value:
+            return None
+
+        # If the path is already absolute, return it unchanged.
+        if os.path.isabs(Value):
+            return Value
+
+        # Otherwise join the relative path to the project root and return the absolute result.
+        return os.path.join(BaseDir, Value)

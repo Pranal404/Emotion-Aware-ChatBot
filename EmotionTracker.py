@@ -1,170 +1,144 @@
 """
-Webcam facial emotion tracking layer.
+Webcam emotion-tracking layer.
 
-Step-by-step role of this file:
-1. Load the YOLO face detector.
-2. Load the trained PyTorch emotion classifier through `Inferencer`.
-3. Open the webcam in a background thread.
-4. Detect the largest face in each frame.
-5. Crop that face and classify its emotion.
-6. Smooth recent emotion predictions with a rolling majority vote.
-7. Keep a live global emotion snapshot for adaptive question wording.
-8. Capture emotion samples during each question-answer window.
-9. Summarize the captured samples into dominant emotion, confidence, and label distribution.
+What this file does:
+1. Open the webcam in a background thread.
+2. Run the YOLO face detector on each frame.
+3. Choose the largest detected face.
+4. Crop that face and send it to `Inference.py`.
+5. Smooth recent predictions so one noisy frame does not dominate.
+6. Keep one live snapshot of the current stable emotion.
+7. Collect emotion samples while the user is answering a question.
+8. Summarize that captured answer window into one simple dictionary.
 
 Why this file exists:
-- The main journaling app should not directly manage OpenCV, YOLO, threading, or model inference.
-- Emotion tracking runs continuously while the user is answering questions.
-- Per-question capture lets the system connect a specific answer with the user's facial emotion during that answer.
+- The main app should ask questions and handle voice, not camera-loop details.
+- Running the webcam in the background lets emotion tracking continue while the user is speaking.
 
-How it connects to the full pipeline:
-- `JournalAssistBot.py` creates `EmotionTracker`.
-- `Start()` launches the webcam loop.
-- `Snapshot()` gives the current stable emotion before each question.
-- `Capturebegin(...)` starts collecting emotion samples for one answer.
-- `Captureend()` returns an emotion summary for `ScoreEngine.py`.
-- `Stop()` shuts down the webcam thread and closes OpenCV windows.
+Python syntax notes used here:
+- `threading.Thread(...)` creates a background thread.
+- `with self.Lock:` protects shared state so two threads do not change it at the same time.
+- `deque(maxlen=N)` keeps only the newest `N` items, which is useful for smoothing.
 """
 
-# Import os so we can build absolute file paths safely.
-import os
-# Import cv2 for webcam capture and drawing on frames.
-import cv2
-# Import time so we can timestamp captures and compute duration.
+# Import `time` so we can timestamp samples and measure capture duration.
 import time
-# Import threading because the webcam should run in the background.
+
+# Import `threading` so the webcam can run in the background while the main app waits for user input.
 import threading
-# Import Counter for majority-vote emotion smoothing and deque for a short rolling history.
+
+# Import `Counter` for majority voting and `deque` for rolling smoothing history.
 from collections import Counter, deque
-# Import YOLO for face detection.
+
+# Import OpenCV for webcam access and on-screen preview drawing.
+import cv2
+
+# Import YOLO from ultralytics for face detection.
 from ultralytics import YOLO
-# Import your existing emotion classifier wrapper.
+
+# Import the classifier helper that turns one face crop into one emotion prediction.
 from Inference import Inferencer
+
+# Import the configuration helper so this file can read paths and runtime settings.
 from config import Config
 
-# Define the label order used by your current trained checkpoint.
-# This order must match the order used during training, because the model returns a class index.
-EMOTIONLABELS = [
-    "sad",
-    "disgust",
-    "anger",
-    "contempt",
-    "fear",
-    "happy",
-    "surprise",
-    "neutral",
-]
 
-
-# This class owns the webcam loop, face detection, emotion prediction,
-# smoothing, and per-question emotion capture.
+# Define the tracker class used by the main application.
 class EmotionTracker:
     """
-    Owns webcam capture, face detection, emotion prediction, smoothing, and answer-window capture.
+    Background webcam tracker for facial emotion recognition.
 
-    Important state:
-    - `latest`: most recent smoothed global emotion snapshot.
-    - `recent`: rolling window used to stabilize predictions.
-    - `capturebuffer`: per-question emotion samples collected while the user answers.
-    - `thread`: background webcam loop so the terminal can still wait for input.
+    What this class stores:
+    - model paths
+    - webcam settings
+    - the live smoothed emotion snapshot
+    - a per-question capture buffer
+    - the background thread and stop signal
+
+    Why this class is useful:
+    - The rest of the app only needs a few high-level actions:
+      `Start`, `Stop`, `Snapshot`, `CaptureBegin`, and `CaptureEnd`.
     """
 
+    # `__init__` is the constructor called when the object is created.
     def __init__(
         self,
-        checkpointpath=None,
-        yoloweightspath=None,
-        cameraindex=0,
-        display=True,
-        smoothingwindow=15,
-        config=None
+        CheckpointPath=None,
+        YoloWeightsPath=None,
+        CameraIndex=0,
+        Display=True,
+        SmoothingWindow=15,
     ):
         """
-        Initialize models, settings, thread state, and capture state.
+        Create the tracker and load the face detector plus emotion classifier.
 
         Parameters:
-        - checkpointpath: optional path to the emotion classifier checkpoint.
-        - yoloweightspath: optional path to YOLO face weights.
-        - cameraindex: webcam device index.
-        - display: whether to show the OpenCV preview window.
-        - smoothingwindow: number of recent predictions used for majority voting.
-        - config: optional `Config` object for testing or dependency injection.
-
-        Why:
-        - Loading models once at startup avoids reloading them for every frame.
-        - Initializing shared state here keeps the webcam thread predictable.
+        - `CheckpointPath`: optional classifier checkpoint path.
+        - `YoloWeightsPath`: optional YOLO face-detector weight path.
+        - `CameraIndex`: webcam device index.
+        - `Display`: whether to show the OpenCV preview window.
+        - `SmoothingWindow`: how many recent predictions to keep for smoothing.
         """
 
-        # If no Config object was passed, create one from `config.py`.
-        if config is None:
-            config = Config()
+        # Create a config object so this file can read values from `config.yml` and `.env`.
+        ConfigObject = Config()
 
-        # Get the folder that contains this file.
-        # We use it so the code works regardless of the current terminal folder.
-        basedir = os.path.dirname(os.path.abspath(__file__))
-
-        # Build the default path to the runtime emotion checkpoint.
-        defaultcheckpoint = os.path.join(
-            basedir, "Modelweights", "convnextv2", "checkpoints", "3.pt"
+        # Resolve the emotion checkpoint path by checking the direct argument first and config second.
+        self.CheckpointPath = ConfigObject.ResolvePath(
+            CheckpointPath or ConfigObject.Get("emotion.checkpointpath"),
+            "Modelweights/convnextv2/checkpoints/3.pt",
         )
 
-        # Build the default path to the runtime YOLO face detector weights.
-        defaultyolo = os.path.join(
-            basedir, "Modelweights", "Yolo", "yolov8n-face.pt"
+        # Resolve the YOLO face-detector weight path in the same way.
+        self.YoloWeightsPath = ConfigObject.ResolvePath(
+            YoloWeightsPath or ConfigObject.Get("emotion.yoloweightspath"),
+            "Modelweights/Yolo/yolov8n-face.pt",
         )
 
-        # Choose the checkpoint path in this priority order:
-        # 1. value passed directly into the class
-        # 2. value from env
-        # 3. default project path
-        # Choose the emotion checkpoint path from direct argument, YAML config, or default.
-        self.checkpointpath = (
-            checkpointpath
-            or config.Get("emotion.checkpointpath")
-            or defaultcheckpoint
-        )
+        # Read the camera index from config unless the caller provided one directly.
+        self.CameraIndex = int(ConfigObject.Get("emotion.cameraindex", CameraIndex))
 
-        # Choose the YOLO weights path from direct argument, YAML config, or default.
-        self.yoloweightspath = (
-            yoloweightspath
-            or config.Get("emotion.yoloweightspath")
-            or defaultyolo
-        )
+        # Read whether the OpenCV preview window should be shown.
+        self.Display = bool(ConfigObject.Get("emotion.display", Display))
 
-        # Store the webcam index.
-        self.cameraindex = config.Get("emotion.cameraindex", cameraindex)
+        # Read the smoothing window size.
+        self.SmoothingWindow = int(ConfigObject.Get("emotion.smoothingwindow", SmoothingWindow))
 
-        # Store whether we want to show the webcam preview window.
-        self.display = config.Get("emotion.display", display)
-
-        # Load the face detector once during startup.
-        self.facemodel = YOLO(self.yoloweightspath)
+        # Load the YOLO face detector once during startup.
+        self.FaceModel = YOLO(self.YoloWeightsPath)
 
         # Load the emotion classifier once during startup.
-        self.inferencer = Inferencer(self.checkpointpath)
+        self.Inferencer = Inferencer(self.CheckpointPath)
 
-        # Track whether the background loop should keep running.
-        self.running = False
+        # Store the background-thread running flag.
+        self.Running = False
 
-        # Use an event so the loop can stop cleanly across threads.
-        self.stopevent = threading.Event()
+        # Create a stop event that lets the main thread tell the webcam loop to exit.
+        self.StopEvent = threading.Event()
 
-        # This will hold the background thread object.
-        self.thread = None
+        # Create the thread field and set it to `None` until `Start()` is called.
+        self.Thread = None
 
-        # Use a lock because the main app and the webcam thread share state.
-        self.lock = threading.Lock()
+        # Create a lock because the main thread and camera thread share state.
+        self.Lock = threading.Lock()
 
-        # Keep a short rolling history of recent predictions for smoothing.
-        self.recent = deque(maxlen=config.Get("emotion.smoothingwindow", smoothingwindow))
+        # Create a deque that stores the most recent labels and confidences for smoothing.
+        self.Recent = deque(maxlen=self.SmoothingWindow)
 
-        # These fields track whether we are currently capturing emotion for a question.
-        self.captureactive = False
-        self.capturebuffer = []
-        self.capturestartedat = None
-        self.capturequestionkey = None
+        # Store whether the tracker is currently collecting samples for one answer.
+        self.CaptureActive = False
 
-        # This dictionary stores the most recent global emotion snapshot.
-        self.latest = {
+        # Store the captured samples for the current question.
+        self.CaptureBuffer = []
+
+        # Store the start time for the current capture window.
+        self.CaptureStartedAt = None
+
+        # Store the current question key for the active capture window.
+        self.CaptureQuestionKey = None
+
+        # Store the live smoothed emotion snapshot used by the rest of the app.
+        self.Latest = {
             "latestemotion": "neutral",
             "stableemotion": "neutral",
             "avgconfidence": 0.0,
@@ -173,418 +147,361 @@ class EmotionTracker:
             "timestamp": None,
         }
 
+    # Define a helper that starts the background webcam thread.
     def Start(self):
         """
-        Start the webcam loop in a background thread.
-
-        Why:
-        - The main thread must remain free for terminal input and LLM calls.
-        - The webcam loop needs to keep collecting emotion while the user answers.
-
-        How:
-        - Set the running flag.
-        - Clear any old stop event.
-        - Create and start a daemon thread targeting `Looprun`.
+        Start the webcam loop in the background.
         """
 
-        # If already running, do nothing.
-        if self.running:
+        # If the tracker is already running, do nothing.
+        if self.Running:
             return
 
         # Mark the tracker as running.
-        self.running = True
+        self.Running = True
 
-        # Clear any old stop signal.
-        self.stopevent.clear()
+        # Clear any old stop signal from a previous run.
+        self.StopEvent.clear()
 
-        # Create the background thread and tell it to run Looprun.
-        self.thread = threading.Thread(target=self.Looprun, daemon=True)
+        # Create the background thread and tell it to run `LoopRun`.
+        self.Thread = threading.Thread(target=self.LoopRun, daemon=True)
 
-        # Actually start the thread.
-        self.thread.start()
+        # Start the background thread.
+        self.Thread.start()
 
+    # Define a helper that stops the background webcam thread.
     def Stop(self):
         """
-        Stop webcam tracking and close OpenCV windows.
-
-        Why:
-        - The camera device must be released cleanly.
-        - OpenCV GUI windows should close when the app exits.
+        Stop the webcam loop and close any OpenCV windows.
         """
 
-        # Mark the tracker as not running.
-        self.running = False
+        # Mark the tracker as no longer running.
+        self.Running = False
 
-        # Set the stop event so the loop exits quickly.
-        self.stopevent.set()
+        # Set the stop event so the webcam loop exits.
+        self.StopEvent.set()
 
-        # If a thread exists, wait briefly for it to finish.
-        if self.thread is not None:
-            self.thread.join(timeout=2)
+        # If a background thread exists, wait a short time for it to finish.
+        if self.Thread is not None:
+            self.Thread.join(timeout=2)
 
-        # Close all OpenCV windows from the main/control thread.
+        # Close all OpenCV windows.
         cv2.destroyAllWindows()
 
+    # Define a helper that returns a copy of the current live emotion snapshot.
     def Snapshot(self):
         """
-        Return the latest global emotion snapshot.
-
-        Why:
-        - `JournalAssistBot.py` uses this before asking a question.
-        - Returning a copy prevents outside code from mutating internal tracker state.
+        Return the current smoothed emotion snapshot.
         """
 
-        # Lock shared state while reading it.
-        with self.lock:
-            # Return a copy so callers cannot accidentally mutate internal state.
-            return dict(self.latest)
+        # Lock shared state while reading the latest snapshot.
+        with self.Lock:
 
-    def Capturebegin(self, questionkey=None):
+            # Return a copy so callers do not accidentally mutate the internal dictionary.
+            return dict(self.Latest)
+
+    # Define a helper that starts collecting samples for one question.
+    def CaptureBegin(self, QuestionKey=None):
         """
-        Start collecting emotion samples for one answer window.
-
-        Parameters:
-        - questionkey: domain key such as `workstudy`, `social`, or `stress`.
-
-        Why:
-        - We want emotion over the answer period, not just one random frame.
+        Start the answer-window capture.
         """
 
-        # Lock shared state because the webcam thread may be writing at the same time.
-        with self.lock:
+        # Lock shared state because the webcam thread may write at the same time.
+        with self.Lock:
+
             # Turn capture mode on.
-            self.captureactive = True
+            self.CaptureActive = True
 
-            # Clear any old samples from a previous question.
-            self.capturebuffer = []
+            # Clear any old samples from the previous question.
+            self.CaptureBuffer = []
 
-            # Store the capture start time.
-            self.capturestartedat = time.time()
+            # Store the current time so duration can be computed later.
+            self.CaptureStartedAt = time.time()
 
             # Store the current question key.
-            self.capturequestionkey = questionkey
+            self.CaptureQuestionKey = QuestionKey
 
-    def Captureend(self):
+    # Define a helper that creates a safe no-signal summary.
+    def BuildEmptySummary(self, QuestionKey, DurationSec):
         """
-        Stop collecting answer-window emotion samples and summarize them.
-
-        Returns:
-        - question key
-        - dominant emotion
-        - latest emotion
-        - average confidence
-        - sample count
-        - capture duration
-        - label distribution
-        - no-signal flag
-
-        Why:
-        - `ScoreEngine.py` needs one compact emotion summary per answer.
-
-        How:
-        - Copy and clear the capture buffer under a lock.
-        - Count labels to find the dominant emotion.
-        - Average confidence values.
-        - Return a no-signal fallback if no samples were captured.
+        Build a fallback summary when no face samples were captured.
         """
 
-        # Lock shared state while moving the capture buffer out.
-        with self.lock:
-            # Turn capture mode off.
-            self.captureactive = False
+        # Get the current live snapshot so the fallback still contains the latest known emotion.
+        SnapshotData = self.Snapshot()
 
-            # Copy the buffer so we can safely process it after releasing the lock.
-            records = list(self.capturebuffer)
-
-            # Copy the start time and question key.
-            startedat = self.capturestartedat
-            questionkey = self.capturequestionkey
-
-            # Reset capture state for the next question.
-            self.capturebuffer = []
-            self.capturestartedat = None
-            self.capturequestionkey = None
-
-        # Default duration is zero until we compute it.
-        durationsec = 0.0
-
-        # If we had a valid start time, compute the capture duration.
-        if startedat is not None:
-            durationsec = max(0.0, time.time() - startedat)
-
-        # If no samples were captured, return a no-signal summary.
-        if not records:
-            # Use the latest global snapshot as a fallback signal.
-            snap = self.Snapshot()
-
-            # Return the no-signal summary in the same structure as normal summaries.
-            return {
-                "questionkey": questionkey,
-                "dominantemotion": snap["stableemotion"],
-                "latestemotion": snap["latestemotion"],
-                "avgconfidence": snap["avgconfidence"],
-                "samplecount": 0,
-                "durationsec": round(durationsec, 2),
-                "labeldistribution": {},
-                "nosignal": True,
-            }
-
-        # Extract just the labels from the captured records.
-        labels = [row["label"] for row in records]
-
-        # Extract just the confidence scores.
-        confidences = [row["confidence"] for row in records]
-
-        # Count how often each label appeared.
-        labelcounter = Counter(labels)
-
-        # Choose the most common label as the dominant emotion for this answer.
-        dominantemotion = labelcounter.most_common(1)[0][0]
-
-        # Compute the average confidence for this capture window.
-        avgconfidence = sum(confidences) / len(confidences)
-
-        # Build a simple label distribution like {"sad": 0.6, "neutral": 0.4}.
-        labeldistribution = {
-            label: round(count / len(records), 3)
-            for label, count in labelcounter.items()
+        # Return a summary dictionary with the same keys used in normal capture summaries.
+        return {
+            "questionkey": QuestionKey,
+            "dominantemotion": SnapshotData.get("stableemotion", "neutral"),
+            "latestemotion": SnapshotData.get("latestemotion", "neutral"),
+            "avgconfidence": float(SnapshotData.get("avgconfidence", 0.0)),
+            "samplecount": 0,
+            "durationsec": round(DurationSec, 2),
+            "labeldistribution": {},
+            "nosignal": True,
         }
 
-        # Return the summarized capture result.
+    # Define a helper that turns captured records into one compact summary.
+    def BuildSummary(self, QuestionKey, Records, DurationSec):
+        """
+        Turn the capture buffer into one per-answer emotion summary.
+        """
+
+        # If no records were captured, return the fallback no-signal summary.
+        if not Records:
+            return self.BuildEmptySummary(QuestionKey, DurationSec)
+
+        # Build a list of all captured labels.
+        Labels = [Row["label"] for Row in Records]
+
+        # Build a list of all captured confidences.
+        Confidences = [Row["confidence"] for Row in Records]
+
+        # Count how often each label appeared.
+        LabelCounter = Counter(Labels)
+
+        # Pick the most common label as the dominant emotion for the answer window.
+        DominantEmotion = LabelCounter.most_common(1)[0][0]
+
+        # Compute the average confidence across all captured samples.
+        AverageConfidence = sum(Confidences) / len(Confidences)
+
+        # Return the compact summary dictionary used by the rest of the app.
         return {
-            "questionkey": questionkey,
-            "dominantemotion": dominantemotion,
-            "latestemotion": labels[-1],
-            "avgconfidence": avgconfidence,
-            "samplecount": len(records),
-            "durationsec": round(durationsec, 2),
-            "labeldistribution": labeldistribution,
+            "questionkey": QuestionKey,
+            "dominantemotion": DominantEmotion,
+            "latestemotion": Labels[-1],
+            "avgconfidence": round(AverageConfidence, 4),
+            "samplecount": len(Records),
+            "durationsec": round(DurationSec, 2),
+            "labeldistribution": dict(LabelCounter),
             "nosignal": False,
         }
 
-    def Faceboxmax(self, results, frameshape):
+    # Define a helper that ends the current capture window and returns one summary dictionary.
+    def CaptureEnd(self):
         """
-        Pick the largest detected face bounding box.
-
-        Parameters:
-        - results: YOLO detection results.
-        - frameshape: shape of the camera frame.
-
-        Why:
-        - The largest face is usually the user sitting in front of the camera.
-        - This avoids classifying tiny background faces or false positives.
-
-        How:
-        - Clamp each YOLO box to frame boundaries.
-        - Compute box area.
-        - Keep the box with the largest area.
+        Stop the current answer-window capture and summarize it.
         """
 
-        # Start with no best box.
-        bestbox = None
+        # Lock shared state while moving the capture buffer out of the shared object.
+        with self.Lock:
 
-        # Start with zero area so any valid face is larger.
-        bestarea = 0
+            # Turn capture mode off.
+            self.CaptureActive = False
 
-        # Loop through YOLO results.
-        for result in results:
-            # Convert detected boxes to a normal NumPy array.
-            boxes = result.boxes.xyxy.cpu().numpy()
+            # Copy the records so processing can continue safely after the lock is released.
+            Records = list(self.CaptureBuffer)
 
-            # Loop through every detected box.
-            for box in boxes:
-                # Convert coordinates to integers for image slicing.
-                x1, y1, x2, y2 = map(int, box[:4])
+            # Copy the question key.
+            QuestionKey = self.CaptureQuestionKey
 
-                # Clamp coordinates so they remain inside the image.
-                x1 = max(0, x1)
-                y1 = max(0, y1)
-                x2 = min(frameshape[1], x2)
-                y2 = min(frameshape[0], y2)
+            # Copy the start time.
+            StartedAt = self.CaptureStartedAt
 
-                # Skip invalid boxes.
-                if x2 <= x1 or y2 <= y1:
-                    continue
+            # Reset capture storage for the next question.
+            self.CaptureBuffer = []
+            self.CaptureStartedAt = None
+            self.CaptureQuestionKey = None
 
-                # Compute box area.
-                area = (x2 - x1) * (y2 - y1)
+        # Start with zero duration.
+        DurationSec = 0.0
 
-                # If this box is larger than the current best, keep it.
-                if area > bestarea:
-                    bestarea = area
-                    bestbox = (x1, y1, x2, y2)
+        # If we have a real start time, compute how long the capture window lasted.
+        if StartedAt is not None:
+            DurationSec = max(0.0, time.time() - StartedAt)
 
-        # Return the largest detected face.
-        return bestbox
+        # Build and return the final summary dictionary.
+        return self.BuildSummary(QuestionKey, Records, DurationSec)
 
-    def Looprun(self):
+    # Define a helper that chooses the largest face box from a YOLO result.
+    def SelectFace(self, Frame, Results):
         """
-        Continuous webcam loop that runs in the background thread.
-
-        Why:
-        - Emotion detection must happen continuously while the terminal waits for answers.
-
-        How:
-        - Read frames from OpenCV.
-        - Detect faces using YOLO.
-        - Crop the largest face.
-        - Predict emotion with the existing classifier.
-        - Update smoothed global state.
-        - Store samples if capture mode is active.
-        - Draw preview window if enabled.
+        Pick the largest detected face and return a cropped face image plus box coordinates.
         """
 
-        # Open the webcam.
-        cap = cv2.VideoCapture(self.cameraindex)
+        # Loop through YOLO results for the current frame.
+        for Result in Results:
 
-        # If webcam opening failed, print and stop.
-        if not cap.isOpened():
+            # Convert bounding boxes into a NumPy array on the CPU.
+            Boxes = Result.boxes.xyxy.cpu().numpy()
+
+            # If there are no detected faces in this result, continue to the next result.
+            if len(Boxes) == 0:
+                continue
+
+            # Pick the largest face by comparing box areas.
+            Box = max(
+                Boxes,
+                key=lambda Value: max(0, Value[2] - Value[0]) * max(0, Value[3] - Value[1]),
+            )
+
+            # Convert the box coordinates into integers.
+            X1, Y1, X2, Y2 = map(int, Box[:4])
+
+            # Clamp the box to the visible image boundaries.
+            X1 = max(0, X1)
+            Y1 = max(0, Y1)
+            X2 = min(Frame.shape[1], X2)
+            Y2 = min(Frame.shape[0], Y2)
+
+            # Crop the face from the full frame.
+            FaceImage = Frame[Y1:Y2, X1:X2]
+
+            # If the crop is valid and not empty, return it immediately.
+            if FaceImage.size > 0:
+                return FaceImage, (X1, Y1, X2, Y2)
+
+        # If no usable face was found, return `None` values.
+        return None, None
+
+    # Define the background webcam loop.
+    def LoopRun(self):
+        """
+        Background camera loop that continuously detects faces and predicts emotion.
+
+        Full runtime flow inside this method:
+        1. Open the webcam.
+        2. Read one frame at a time.
+        3. Detect the largest face.
+        4. Predict one emotion label and confidence.
+        5. Smooth recent labels with majority voting.
+        6. Update the live snapshot.
+        7. If a capture window is active, store this sample in the answer buffer.
+        8. Draw the preview window if display mode is enabled.
+        """
+
+        # Open the webcam using the configured camera index.
+        Camera = cv2.VideoCapture(self.CameraIndex)
+
+        # If the camera cannot be opened, stop the tracker cleanly.
+        if not Camera.isOpened():
             print("Could not open webcam.")
-            self.running = False
+            self.Running = False
+            self.StopEvent.set()
             return
 
-        # Use try/finally so the camera always gets released.
+        # Use `try/finally` so the camera is released even if an error happens.
         try:
-            # Keep running until Stop is called or q is pressed.
-            while self.running and not self.stopevent.is_set():
-                # Read one frame from the webcam.
-                ok, frame = cap.read()
 
-                # If the read failed, skip this iteration.
-                if not ok:
+            # Keep looping until the main thread asks the tracker to stop.
+            while not self.StopEvent.is_set():
+
+                # Read one frame from the webcam.
+                Ok, Frame = Camera.read()
+
+                # If a frame could not be read, skip this loop iteration and try again.
+                if not Ok:
                     continue
 
-                # Make a copy for drawing.
-                displayframe = frame.copy()
+                # Create a copy for drawing labels and boxes.
+                DisplayFrame = Frame.copy()
 
-                # Run face detection on the full frame.
-                results = self.facemodel(frame, verbose=False)
+                # Run the face detector on the frame.
+                Results = self.FaceModel(Frame, verbose=False)
 
-                # Pick the largest face.
-                bestbox = self.Faceboxmax(results, frame.shape)
+                # Select the largest face crop from the detector output.
+                FaceImage, Box = self.SelectFace(Frame, Results)
 
-                # Track whether a face was found in this frame.
-                facedetected = False
+                # If a face was found, run emotion classification.
+                if FaceImage is not None:
 
-                # If a face exists, crop it and classify emotion.
-                if bestbox is not None:
-                    # Unpack the best box.
-                    x1, y1, x2, y2 = bestbox
+                    # Predict the class index and confidence for the face crop.
+                    ClassIndex, Confidence = self.Inferencer.Predict(FaceImage)
 
-                    # Crop the face region.
-                    faceimg = frame[y1:y2, x1:x2]
+                    # Convert the class index into the corresponding emotion label.
+                    Label = self.Inferencer.ClassNames[ClassIndex]
 
-                    # Skip empty crops.
-                    if faceimg.size > 0:
-                        # Predict emotion class index and confidence.
-                        classidx, confidence = self.inferencer.predict(faceimg)
+                    # Build one sample dictionary for the current frame.
+                    Row = {
+                        "label": Label,
+                        "confidence": float(Confidence),
+                        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
 
-                        # Convert class index into a human-readable label.
-                        label = EMOTIONLABELS[classidx]
+                    # Lock shared state before updating rolling history and capture buffers.
+                    with self.Lock:
 
-                        # Mark that a face was found.
-                        facedetected = True
+                        # Add this frame's prediction to the smoothing history.
+                        self.Recent.append(Row)
 
-                        # Lock shared state while updating it.
-                        with self.lock:
-                            # Add the new prediction into the smoothing history.
-                            self.recent.append(
-                                {"label": label, "confidence": float(confidence)}
-                            )
+                        # Extract recent labels only.
+                        RecentLabels = [Item["label"] for Item in self.Recent]
 
-                            # Extract recent labels and confidences.
-                            recentlabels = [row["label"] for row in self.recent]
-                            recentconf = [row["confidence"] for row in self.recent]
+                        # Extract recent confidences only.
+                        RecentConfidences = [Item["confidence"] for Item in self.Recent]
 
-                            # Use majority vote for the stable emotion.
-                            stableemotion = Counter(recentlabels).most_common(1)[0][0]
+                        # Use majority voting to get a more stable label.
+                        StableEmotion = Counter(RecentLabels).most_common(1)[0][0]
 
-                            # Compute mean confidence over the smoothing window.
-                            avgconfidence = sum(recentconf) / len(recentconf)
+                        # Average recent confidences so the live snapshot is less noisy.
+                        AverageConfidence = sum(RecentConfidences) / len(RecentConfidences)
 
-                            # Update the global snapshot.
-                            self.latest = {
-                                "latestemotion": label,
-                                "stableemotion": stableemotion,
-                                "avgconfidence": avgconfidence,
-                                "samplecount": len(self.recent),
-                                "facedetected": True,
-                                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-                            }
+                        # Update the live snapshot used by the rest of the app.
+                        self.Latest = {
+                            "latestemotion": Label,
+                            "stableemotion": StableEmotion,
+                            "avgconfidence": round(AverageConfidence, 4),
+                            "samplecount": len(self.Recent),
+                            "facedetected": True,
+                            "timestamp": Row["timestamp"],
+                        }
 
-                            # If we are inside a question-answer window, store this sample.
-                            if self.captureactive:
-                                self.capturebuffer.append(
-                                    {
-                                        "label": label,
-                                        "confidence": float(confidence),
-                                        "time": time.time(),
-                                    }
-                                )
+                        # If the app is currently collecting one answer window, add this sample to that buffer.
+                        if self.CaptureActive:
+                            self.CaptureBuffer.append(Row)
 
-                        # Draw the face box and label if preview is enabled.
-                        if self.display:
-                            cv2.rectangle(
-                                displayframe, (x1, y1), (x2, y2), (0, 255, 0), 2
-                            )
-                            cv2.putText(
-                                displayframe,
-                                f"{stableemotion}: {avgconfidence:.2f}",
-                                (x1, max(20, y1 - 10)),
-                                cv2.FONT_HERSHEY_SIMPLEX,
-                                0.8,
-                                (0, 255, 0),
-                                2,
-                            )
+                    # If display mode is on, draw the current face box and stable emotion label.
+                    if self.Display and Box is not None:
+                        X1, Y1, X2, Y2 = Box
+                        cv2.rectangle(DisplayFrame, (X1, Y1), (X2, Y2), (0, 255, 0), 2)
+                        cv2.putText(
+                            DisplayFrame,
+                            f"{StableEmotion} ({AverageConfidence:.2f})",
+                            (X1, max(20, Y1 - 10)),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.7,
+                            (0, 255, 0),
+                            2,
+                        )
 
-                # If no face was detected in this frame, mark that in the snapshot.
-                if not facedetected:
-                    with self.lock:
-                        self.latest["facedetected"] = False
+                # If no face was found, keep the previous snapshot but mark that no face is currently visible.
+                else:
 
-                # If preview is enabled, draw a footer and show the frame.
-                if self.display:
-                    # Read a safe copy of the latest state.
-                    snap = self.Snapshot()
+                    # Lock shared state before changing the live snapshot.
+                    with self.Lock:
+                        self.Latest["facedetected"] = False
+                        self.Latest["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
 
-                    # Build a short footer string.
-                    footer = (
-                        f"latest={snap['latestemotion']} "
-                        f"stable={snap['stableemotion']} "
-                        f"face={'yes' if snap['facedetected'] else 'no'}"
-                    )
+                    # If display mode is on, show a small status line in the preview.
+                    if self.Display:
+                        SnapshotData = self.Snapshot()
+                        cv2.putText(
+                            DisplayFrame,
+                            f"No face detected | last={SnapshotData['stableemotion']}",
+                            (10, 30),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.7,
+                            (0, 200, 255),
+                            2,
+                        )
 
-                    # Draw the footer.
-                    cv2.putText(
-                        displayframe,
-                        footer,
-                        (20, 30),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.7,
-                        (255, 255, 255),
-                        2,
-                    )
+                # If display mode is enabled, show the preview frame.
+                if self.Display:
+                    cv2.imshow("Emotion Tracker", DisplayFrame)
 
-                    # Draw the quit help text.
-                    cv2.putText(
-                        displayframe,
-                        "Press q in webcam window to stop",
-                        (20, 60),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.7,
-                        (255, 255, 255),
-                        2,
-                    )
-
-                    # Show the webcam window.
-                    cv2.imshow("Emotion Tracker", displayframe)
-
-                    # If q is pressed, stop the tracker.
+                    # If the user presses the `q` key inside the OpenCV window, stop the tracker.
                     if cv2.waitKey(1) & 0xFF == ord("q"):
-                        self.running = False
-                        self.stopevent.set()
+                        self.StopEvent.set()
+                        self.Running = False
                         break
 
-        # Always release webcam resources.
+        # Use `finally` so cleanup always happens.
         finally:
-            cap.release()
+
+            # Release the camera device.
+            Camera.release()
+
+            # Mark the tracker as stopped.
+            self.Running = False

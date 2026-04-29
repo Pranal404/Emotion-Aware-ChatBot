@@ -1,58 +1,86 @@
 """
-Main application runner for the emotion-aware structured journaling assistant.
+Main application runner for the simplified emotion-aware journaling assistant.
 
-Step-by-step role of this file:
-1. Ask the user whether they want text, voice, or hybrid input.
-2. Ask whether assistant replies should be spoken aloud.
-3. Start the webcam emotion tracker in a background thread.
-4. Ask six structured journaling questions.
-5. Capture facial emotion while the user answers each question.
-6. Convert answer + emotion into scores using `ScoreEngine.py`.
-7. Ask the LLM for a supportive reply using `LLMClient.py`.
-8. Optionally ask one adaptive follow-up question.
-9. Generate a final reflective summary.
-10. Export the session as JSON and DOCX using `JournalExporter.py`.
+This file is the full pipeline coordinator.
+
+High-level purpose:
+- Ask the user structured journal questions.
+- Collect the answer by text or voice.
+- Capture the user's facial emotion while they answer.
+- Score that turn with the simplified Ekman-only scoring logic.
+- Send the turn to the LLM for an assistant reply.
+- Optionally ask one follow-up question.
+- Generate a final summary and export the session.
+
+Complete step-by-step runtime pipeline:
+1. `Main()` starts.
+2. The user chooses input mode:
+   - text
+   - voice
+   - hybrid
+3. The user chooses whether assistant replies should be spoken aloud.
+4. The program creates all core objects:
+   - `VoiceEngine`
+   - `EmotionTracker`
+   - `JournalScorer`
+   - `LLMClient`
+   - `JournalExporter`
+5. `EmotionTracker.Start()` launches the webcam in a background thread.
+6. The main thread enters the question loop.
+7. Before asking a question, the current emotion snapshot is read from `EmotionTracker.Snapshot()`.
+8. The wording of the next question is gently adapted by `BuildQuestionText(...)`.
+9. The question is printed and optionally spoken aloud.
+10. `EmotionTracker.CaptureBegin(...)` starts storing emotion samples for this one answer window.
+11. The user answer is collected by `GetUserAnswer(...)`.
+12. `EmotionTracker.CaptureEnd()` stops capture and returns one summary for that answer window.
+13. `JournalScorer.AddTurn(...)` converts answer text + facial emotion into simple Ekman-based scores.
+14. `LLMClient.BuildTurnReply(...)` generates the assistant reply.
+15. The reply is printed and optionally spoken.
+16. `ShouldAskFollowUp(...)` decides whether one follow-up question is useful.
+17. If yes, the same capture-answer-score-reply cycle runs once more for the follow-up.
+18. After the loop ends, `JournalScorer.CurrentScores()` builds final session scores.
+19. `LLMClient.BuildFinalSummary(...)` generates the final reflective journal summary.
+20. `JournalExporter.SaveAll(...)` writes JSON and DOCX files.
+21. `EmotionTracker.Stop()` closes the webcam cleanly.
 
 Why this file exists:
-- This is the orchestrator: it connects camera, voice, scoring, LLM, and export.
-- The other files each own one subsystem; this file controls the order of the session.
+- The project has several separate subsystems.
+- This file is the one place where their order and interaction are controlled.
 
-How the full runtime pipeline works:
-- Webcam runs continuously through `EmotionTracker.Start()`.
-- When a question starts, `Capturebegin(...)` starts collecting emotion samples.
-- The answer is collected by keyboard, microphone, or hybrid mode.
-- `Captureend()` summarizes the emotion samples for that answer window.
-- `JournalScorer.Addturn(...)` computes valence, arousal, stress, happiness, and productivity signals.
-- `LLMClient.Buildturnreply(...)` builds the assistant response.
-- `Shouldaskfollowup(...)` decides whether a follow-up is useful.
-- At the end, `Buildfinalsummary(...)` and `Saveall(...)` create the final journal artifacts.
+Python syntax notes used here:
+- `if __name__ == "__main__":` means "run `Main()` only if this file is executed directly".
+- `for Index, Question in enumerate(Questions, start=1):` loops through questions while also numbering them.
+- `try ... finally ...` makes sure the webcam is stopped even if an error or keyboard interrupt happens.
 """
 
-# Import os so we can read env and build metadata.
-import os
-# Import time so we can pause briefly after starting the webcam.
+# Import `time` so the app can pause briefly after starting the webcam.
 import time
-# Import dotenv so .env values are available everywhere.
+
+# Import `load_dotenv` so `.env` values are available before objects try to read secrets.
 from dotenv import load_dotenv
-# Import the emotion tracker.
+
+# Import the webcam emotion tracker.
 from EmotionTracker import EmotionTracker
-# Import the voice engine wrapper.
+
+# Import the voice input/output engine.
 from VoiceEngine import VoiceEngine
-# Import the scorer wrapper.
+
+# Import the simplified Ekman-only scorer.
 from ScoreEngine import JournalScorer
+
 # Import the OpenRouter text client.
 from LLMClient import LLMClient
-# Import the exporter for JSON and DOCX.
+
+# Import the JSON and DOCX exporter.
 from JournalExporter import JournalExporter
 
 
-# Load .env values before creating any objects that depend on them.
+# Load `.env` immediately so secrets are available before any runtime objects are created.
 load_dotenv()
 
 
-# Define the six core journal questions used by the structured interview.
-# Each dictionary has a stable internal key and user-facing text.
-QUESTIONS = [
+# Store the six core journal questions in order.
+Questions = [
     {"key": "workstudy", "text": "How was your work or study today?"},
     {"key": "social", "text": "How did your social interactions feel today?"},
     {"key": "stress", "text": "Did anything stress you today?"},
@@ -62,473 +90,463 @@ QUESTIONS = [
 ]
 
 
-def Printscores(scores):
+# Define a helper that prints the current session scores.
+def PrintScores(Scores):
     """
-    Print the current aggregate score snapshot to the terminal.
-
-    Why:
-    - During testing, we need to see whether stress, happiness, productivity, and balance change.
-    - The printed values help debug scoring behavior after each answer.
-
-    How:
-    - Read numeric values from the `scores` dictionary.
-    - Format each score as a value out of 10.
+    Print the current score snapshot in a readable way.
     """
 
-    # Print a blank line and section title so score output is easy to see.
+    # Print a section heading with a blank line before it.
     print("\nCurrent scores")
-    # Print current stress score.
-    print(f"- stress: {scores['stress']:.1f}/10")
-    # Print current happiness score.
-    print(f"- happiness: {scores['happiness']:.1f}/10")
-    # Print current productivity score.
-    print(f"- productivity: {scores['productivity']:.1f}/10")
-    # Print current emotional balance score.
-    print(f"- emotional balance: {scores['emotionalbalance']:.1f}/10")
-    # Print current overall day score.
-    print(f"- overall day: {scores['overallday']:.1f}/10")
-    # Print the most frequent dominant emotion so far.
-    print(f"- dominant emotion: {scores['dominantemotion']}")
-    # Print how many text/emotion mismatch notes were detected.
-    print(f"- mismatch count: {scores['mismatchcount']}\n")
+
+    # Print the current stress score.
+    print(f"- stress: {Scores['stress']:.1f}/10")
+
+    # Print the current happiness score.
+    print(f"- happiness: {Scores['happiness']:.1f}/10")
+
+    # Print the current productivity score.
+    print(f"- productivity: {Scores['productivity']:.1f}/10")
+
+    # Print the current overall day score.
+    print(f"- overall day: {Scores['overallday']:.1f}/10")
+
+    # Print the current dominant session emotion.
+    print(f"- dominant emotion: {Scores['dominantemotion']}")
+
+    # Print how many mismatch notes have been seen so far.
+    print(f"- mismatch count: {Scores['mismatchcount']}\n")
 
 
-def Inputmode():
+# Define a helper that asks the user how answers should be entered.
+def ChooseInputMode():
     """
-    Ask the user which input mode to use.
-
-    Modes:
-    - text: always type answers.
-    - voice: always try microphone first, then fall back to typed input.
-    - hybrid: user can type or press Enter to use voice.
-
-    Why:
-    - The same app should support keyboard-only testing and voice-based demos.
+    Ask the user whether the session should use text, voice, or hybrid input.
     """
 
-    # Ask for input mode, remove surrounding spaces, and normalize to lowercase.
-    mode = input("Input mode [text/voice/hybrid] (default text): ").strip().lower()
+    # Ask for input mode, trim surrounding spaces, and convert the text to lowercase.
+    Mode = input("Input mode [text/voice/hybrid] (default text): ").strip().lower()
 
-    # If the user typed an unsupported value or pressed Enter, safely default to text.
-    if mode not in {"text", "voice", "hybrid"}:
+    # If the answer is not one of the supported modes, fall back safely to `text`.
+    if Mode not in {"text", "voice", "hybrid"}:
         return "text"
 
-    # Return the valid selected mode.
-    return mode
+    # Return the validated input mode.
+    return Mode
 
 
-def Choosevoiceoutput():
+# Define a helper that asks whether assistant replies should be spoken aloud.
+def ChooseVoiceOutput():
     """
-    Ask whether assistant responses should be converted to speech.
-
-    Why:
-    - Voice output is useful for a conversational demo.
-    - Text-only output is safer during debugging if audio devices fail.
+    Ask whether the assistant should speak its replies aloud.
     """
 
-    # Ask the user for yes/no, trim spaces, and normalize to lowercase.
-    answer = input("Speak assistant replies aloud? [y/N]: ").strip().lower()
+    # Ask the user for a yes/no decision, strip spaces, and convert to lowercase.
+    Answer = input("Speak assistant replies aloud? [y/N]: ").strip().lower()
 
-    # Return True only for clear yes answers.
-    return answer in {"y", "yes"}
+    # Return `True` only for clear yes-like answers.
+    return Answer in {"y", "yes"}
 
 
-def Getuseranswer(inputmode, voice):
+# Define a helper that collects one user answer.
+def GetUserAnswer(InputMode, Voice):
     """
-    Collect one answer from the user.
+    Collect one answer from the user using text, voice, or hybrid mode.
 
-    Parameters:
-    - inputmode: selected mode from `Inputmode()`.
-    - voice: `VoiceEngine` object used for speech recognition.
-
-    Why:
-    - The rest of the app should not care whether the answer came from typing or voice.
-
-    How:
-    - Text mode uses `input(...)`.
-    - Voice mode uses `voice.Listen()` first, then typed fallback.
-    - Hybrid mode lets the user type immediately or press Enter for voice.
+    Returns:
+    - answer text
+    - input modality label
     """
 
-    # If the session is text-only, ask for typed input and label modality as text.
-    if inputmode == "text":
+    # If the session is text-only, read the answer from the keyboard.
+    if InputMode == "text":
         return input("You: ").strip(), "text"
 
-    # If the session is voice-only, attempt microphone transcription first.
-    if inputmode == "voice":
-        # Listen through the selected voice backend.
-        answer = voice.Listen()
-        # If transcription succeeded, return the transcript and mark modality as voice.
-        if answer:
-            return answer, "voice"
-        # If voice failed, fall back to typed input so the session can continue.
+    # If the session is voice-only, try the microphone first.
+    if InputMode == "voice":
+        Answer = Voice.Listen()
+        if Answer:
+            return Answer, "voice"
         return input("Voice failed. Type instead: ").strip(), "text"
 
-    # Hybrid mode first gives the user a chance to type.
-    typed = input("You (type, or press Enter to use voice): ").strip()
+    # In hybrid mode, first let the user type directly if they want.
+    Typed = input("You (type, or press Enter to use voice): ").strip()
 
-    # If the user typed anything, return it as text.
-    if typed:
-        return typed, "text"
+    # If the user typed something, return that text immediately.
+    if Typed:
+        return Typed, "text"
 
-    # If the user pressed Enter, try voice input.
-    answer = voice.Listen()
-    # If voice transcription succeeds, return it.
-    if answer:
-        return answer, "voice"
+    # Otherwise try voice input.
+    Answer = Voice.Listen()
+    if Answer:
+        return Answer, "voice"
 
-    # If voice transcription fails, use typed fallback.
+    # If voice input failed too, use a final typed fallback.
     return input("Voice failed. Type instead: ").strip(), "text"
 
 
-def Questiontextadapt(basequestion, emotionsnapshot, scoresnapshot):
+# Define a helper that slightly adapts the next question based on the current state.
+def BuildQuestionText(BaseQuestion, EmotionSnapshot, ScoreSnapshot):
     """
-    Adapt the wording of a core question before asking it.
+    Build the actual question text shown to the user.
 
-    Parameters:
-    - basequestion: original question text.
-    - emotionsnapshot: latest global emotion state from `EmotionTracker`.
-    - scoresnapshot: current aggregate scores from `ScoreEngine`.
-
-    Why:
-    - The assistant should feel emotion-aware even before the next answer starts.
-    - We keep adaptation gentle so the system does not overclaim emotion certainty.
+    Why this exists:
+    - The system should feel emotion-aware without sounding intrusive.
+    - The adaptation here is intentionally gentle and conservative.
     """
 
-    # Read the stable smoothed emotion; default to neutral if missing.
-    stable = emotionsnapshot.get("stableemotion", "neutral")
-    # Read current stress; default to zero before any answers are recorded.
-    stress = scoresnapshot.get("stress", 0.0)
+    # Read the current stable emotion from the live snapshot.
+    StableEmotion = EmotionSnapshot.get("stableemotion", "neutral")
 
-    # If the user appears sad/fearful or stress is high, soften the question.
-    if stable in {"sad", "fear"} or stress >= 7.0:
-        return f"Take your time with this one. {basequestion}"
+    # Read the current session stress score.
+    Stress = ScoreSnapshot.get("stress", 0.0)
 
-    # If anger is detected, make the wording calm and low-pressure.
-    if stable == "anger":
-        return f"Let's go gently and keep it simple. {basequestion}"
+    # If the live emotion looks sad or fearful, soften the wording.
+    if StableEmotion in {"sad", "fear"}:
+        return f"Take your time with this one. {BaseQuestion}"
 
-    # If happiness is detected, reinforce the positive state.
-    if stable == "happy":
-        return f"Let's keep building on that. {basequestion}"
+    # If the live emotion looks angry, make the wording calm and low-pressure.
+    if StableEmotion in {"anger", "disgust", "contempt"}:
+        return f"Let's go gently and keep it simple. {BaseQuestion}"
 
-    # If no adaptation rule applies, ask the original question.
-    return basequestion
+    # If session stress is already high, soften the wording as well.
+    if Stress >= 7.0:
+        return f"Take your time with this one. {BaseQuestion}"
+
+    # If the live emotion looks happy, keep the tone encouraging.
+    if StableEmotion in {"happy", "surprise"}:
+        return f"Let's keep building on that. {BaseQuestion}"
+
+    # Otherwise keep the original question text.
+    return BaseQuestion
 
 
-def Shouldaskfollowup(turnrecord, scoresnapshot):
+# Define a helper that decides whether one follow-up question should be asked.
+def ShouldAskFollowUp(TurnRecord, ScoreSnapshot):
     """
-    Decide whether to ask one extra follow-up question after a turn.
-
-    Why:
-    - Follow-ups make the system adaptive.
-    - Too many follow-ups would make the session long, so this function limits them.
-
-    How:
-    - Ask follow-up on mismatch, negative/high-arousal emotions, high stress, or low productivity.
+    Decide whether one extra follow-up question would be useful.
     """
 
-    # If text and facial emotion disagree, ask a follow-up.
-    if turnrecord["mismatchnote"] != "none":
+    # If the answer text and face signal appeared to disagree, ask one follow-up.
+    if TurnRecord["mismatchnote"] != "none":
         return True
 
-    # If the dominant emotion is sad, fear, or anger, ask a gentle follow-up.
-    if turnrecord["dominantemotion"] in {"sad", "fear", "anger"}:
+    # If the emotion looked negative, ask one follow-up.
+    if TurnRecord["dominantemotion"] in {"sad", "fear", "anger", "disgust", "contempt"}:
         return True
 
-    # If aggregate stress is high, ask a follow-up.
-    if scoresnapshot["stress"] >= 7.0:
+    # If the stress score is high, ask one follow-up.
+    if ScoreSnapshot["stress"] >= 7.0:
         return True
 
-    # If productivity is low during the productivity domain, ask a blocker question.
-    if turnrecord["questionkey"] == "productivity" and scoresnapshot["productivity"] <= 4.0:
+    # If the productivity score is low in the productivity domain, ask one follow-up.
+    if TurnRecord["questionkey"] == "productivity" and ScoreSnapshot["productivity"] <= 4.0:
         return True
 
-    # Otherwise do not ask a follow-up.
+    # If the answer text is extremely short, a follow-up can add useful detail.
+    if len(TurnRecord["answertext"].split()) <= 3:
+        return True
+
+    # Otherwise skip the follow-up.
     return False
 
 
-def Buildmetadata(inputmode, voiceoutput, voice, scorer, llm):
+# Define a helper that builds metadata for JSON and DOCX export.
+def BuildMetadata(InputMode, VoiceOutput, Voice, Scorer, Llm):
     """
-    Build a small record of runtime settings for export files.
-
-    Why:
-    - Later, when reading a saved journal, we need to know which model/backend produced it.
-    - This helps debugging and project reporting.
+    Build one metadata dictionary describing how the current session was run.
     """
 
-    # Return one dictionary containing the session configuration.
+    # Return the session metadata dictionary.
     return {
-        # Store text/voice/hybrid input mode.
-        "inputmode": inputmode,
-        # Store whether assistant replies were spoken aloud.
-        "voiceoutput": voiceoutput,
-        # Store selected voice backend name.
-        "voicebackend": voice.Backendname(),
-        # Store selected scoring mode name.
-        "scoremode": scorer.Scoremode(),
-        # Store selected OpenRouter text model name.
-        "textmodel": llm.modelname,
+        "inputmode": InputMode,
+        "voiceoutput": VoiceOutput,
+        "voicebackend": Voice.BackendName(),
+        "emotionmode": Scorer.ModeName(),
+        "textmodel": Llm.ModelName,
     }
 
 
+# Define the main application entry point.
 def Main():
     """
-    Run the complete journaling session.
+    Run the full journaling session from start to finish.
 
-    Why:
-    - This is the top-level program flow that connects every subsystem.
-
-    Full sequence:
-    1. Ask interaction settings.
-    2. Create voice, emotion, scorer, LLM, and exporter objects.
-    3. Start webcam tracking.
-    4. Ask core questions and optional follow-ups.
-    5. Build final summary and save outputs.
-    6. Stop the webcam cleanly.
+    Detailed execution order inside this function:
+    1. Ask for user interaction settings.
+    2. Build all subsystem objects.
+    3. Start the webcam tracker.
+    4. Loop through the six core questions.
+    5. For each question:
+       - adapt wording
+       - speak question if needed
+       - start emotion capture
+       - collect user answer
+       - stop emotion capture
+       - score the turn
+       - get assistant reply
+       - optionally ask one follow-up
+    6. After the loop:
+       - compute final scores
+       - generate final summary
+       - save JSON and DOCX
+    7. Always stop the webcam in `finally`.
     """
 
-    # Ask the user how they want to interact.
-    inputmode = Inputmode()
+    # Ask how the user wants to provide answers.
+    InputMode = ChooseInputMode()
 
-    # Ask whether assistant replies should be spoken.
-    voiceoutput = Choosevoiceoutput()
+    # Ask whether assistant replies should be spoken aloud.
+    VoiceOutput = ChooseVoiceOutput()
 
-    # Create the selected voice engine.
-    voice = VoiceEngine(
-        inputenabled=inputmode in {"voice", "hybrid"},
-        outputenabled=voiceoutput,
+    # Create the voice engine.
+    Voice = VoiceEngine(
+        InputEnabled=InputMode in {"voice", "hybrid"},
+        OutputEnabled=VoiceOutput,
     )
 
-    # Create the emotion tracker.
-    tracker = EmotionTracker(display=True)
+    # Create the webcam emotion tracker.
+    Tracker = EmotionTracker(Display=True)
 
-    # Create the score engine wrapper.
-    scorer = JournalScorer()
+    # Create the simplified Ekman-only scorer.
+    Scorer = JournalScorer()
 
-    # Create the OpenRouter text client.
-    llm = LLMClient()
+    # Create the text LLM client.
+    Llm = LLMClient()
 
-    # Create the exporter for JSON and DOCX output.
-    exporter = JournalExporter()
+    # Create the exporter used at the end of the session.
+    Exporter = JournalExporter()
 
-    # Store all session turn records here.
-    sessionrecords = []
+    # Start an empty list that will store every turn record from the session.
+    SessionRecords = []
 
-    # Build export metadata once.
-    metadata = Buildmetadata(inputmode, voiceoutput, voice, scorer, llm)
+    # Build one metadata dictionary now so it can be exported later.
+    Metadata = BuildMetadata(InputMode, VoiceOutput, Voice, Scorer, Llm)
 
     # Start the webcam tracker in the background.
-    tracker.Start()
+    Tracker.Start()
 
-    # Wait one second so the camera has time to warm up.
+    # Wait briefly so the webcam has time to warm up.
     time.sleep(1.0)
 
-    # Print startup instructions.
+    # Print startup instructions for the user.
     print("\nEmotion-Aware Structured Journaling Assistant")
     print("Webcam window should open.")
     print("Answer each question in the terminal or by voice.")
     print("Type 'quit' or say 'quit' at any time to stop.\n")
 
-    # Use try so Ctrl+C stops cleanly.
+    # Use `try ... except ... finally` so the tracker is always stopped cleanly.
     try:
-        # Loop through the six core questions in order.
-        for idx, question in enumerate(QUESTIONS, start=1):
-            # If the tracker died or was stopped, stop the session too.
-            if not tracker.running:
+
+        # Loop through the core questions in order while also numbering them for display.
+        for Index, Question in enumerate(Questions, start=1):
+
+            # If the webcam tracker stopped unexpectedly, stop the session too.
+            if not Tracker.Running:
                 break
 
-            # Get the current score snapshot.
-            scoresnapshot = scorer.Currentscores()
+            # Read the current score snapshot before asking the next question.
+            ScoreSnapshot = Scorer.CurrentScores()
 
-            # Get the current global emotion snapshot.
-            emotionsnapshot = tracker.Snapshot()
+            # Read the current live emotion snapshot before asking the next question.
+            EmotionSnapshot = Tracker.Snapshot()
 
-            # Adapt the question wording slightly based on current state.
-            askedtext = Questiontextadapt(
-                question["text"], emotionsnapshot, scoresnapshot
+            # Build the actual question text shown to the user.
+            AskedText = BuildQuestionText(
+                Question["text"],
+                EmotionSnapshot,
+                ScoreSnapshot,
             )
 
-            # Print the question header.
-            print(f"Question {idx}/{len(QUESTIONS)}")
+            # Print the question number.
+            print(f"Question {Index}/{len(Questions)}")
 
-            # Print the actual question shown to the user.
-            print(askedtext)
+            # Print the actual question text.
+            print(AskedText)
 
-            # Speak the question if spoken output is enabled.
-            voice.Speak(askedtext)
+            # Speak the question if voice output is enabled.
+            Voice.Speak(AskedText)
 
-            # Start per-question emotion capture.
-            tracker.Capturebegin(question["key"])
+            # Start collecting emotion samples for this answer window.
+            Tracker.CaptureBegin(Question["key"])
 
-            # Get the user's answer.
-            answertext, inputmodality = Getuseranswer(inputmode, voice)
+            # Collect the user's answer.
+            AnswerText, InputModality = GetUserAnswer(InputMode, Voice)
 
-            # Stop capture and summarize the captured emotion.
-            emotionsummary = tracker.Captureend()
+            # Stop the answer-window capture and summarize it.
+            EmotionSummary = Tracker.CaptureEnd()
 
-            # If the user wants to quit, stop the interview loop.
-            if answertext.lower() in {"quit", "exit"}:
+            # If the user typed or said a quit command, stop the loop.
+            if AnswerText.lower() in {"quit", "exit"}:
                 break
 
-            # Add the main question turn into the score engine.
-            turnrecord = scorer.Addturn(
-                questionkey=question["key"],
-                questiontext=question["text"],
-                askedtext=askedtext,
-                answertext=answertext,
-                inputmodality=inputmodality,
-                emotionsummary=emotionsummary,
+            # AddTurn = score one new answer
+            # CurrentScores = summarize all answers so far
+            # Score the turn using answer text plus captured facial emotion.
+            TurnRecord = Scorer.AddTurn(
+                QuestionKey=Question["key"],
+                QuestionText=Question["text"],
+                AnswerText=AnswerText,
+                EmotionSummary=EmotionSummary,
+                AskedText=AskedText,
+                InputModality=InputModality,
             )
 
-            # Get updated running scores after the turn.
-            currentscores = scorer.Currentscores()
+            # Get the updated score snapshot after adding the turn.
+            # Example:
+            # CurrentScores = average of question 1
+            # CurrentScores = average of question 1 + question 2
+            # CurrentScores = average of question 1 + question 2 + question 3
+            CurrentScores = Scorer.CurrentScores()
 
-            # Ask the LLM to generate the assistant reply.
-            assistantreply = llm.Buildturnreply(turnrecord, currentscores)
+            # Ask the LLM for the assistant reply.
+            AssistantReply = Llm.BuildTurnReply(TurnRecord, CurrentScores)
 
-            # Save the reply in the record.
-            turnrecord["assistantreply"] = assistantreply
+            # Store the reply in the turn record.
+            TurnRecord["assistantreply"] = AssistantReply
 
-            # Mark this as a core turn, not a follow-up.
-            turnrecord["isfollowup"] = False
+            # Mark the turn as a core question.
+            TurnRecord["isfollowup"] = False
 
-            # Save the record to session history.
-            sessionrecords.append(turnrecord)
+            # Append the turn record to the full session history.
+            SessionRecords.append(TurnRecord)
 
-            # Print captured emotion details.
+            # Print the detected emotion summary for transparency and debugging.
             print(
-                f"\nCaptured emotion: {turnrecord['dominantemotion']} "
-                f"({turnrecord['confidence']:.2f})"
+                f"\nCaptured emotion: {TurnRecord['dominantemotion']} "
+                f"({TurnRecord['confidence']:.2f})"
             )
             print(
-                f"Signal samples: {turnrecord['samplecount']}, "
-                f"duration: {turnrecord['durationsec']:.2f}s, "
-                f"no signal: {turnrecord['nosignal']}"
+                f"Signal samples: {TurnRecord['samplecount']}, "
+                f"duration: {TurnRecord['durationsec']:.2f}s, "
+                f"no signal: {TurnRecord['nosignal']}"
             )
             print(
-                f"Valence: {turnrecord['valence']:.2f}, "
-                f"Arousal: {turnrecord['arousal']:.2f}, "
-                f"Intensity: {turnrecord['emotionintensity']:.2f}"
+                f"Emotion tone: {TurnRecord['emotiontone']}, "
+                f"text tone: {TurnRecord['texttone']}"
             )
 
-            # If a mismatch exists, print it.
-            if turnrecord["mismatchnote"] != "none":
-                print(f"Mismatch: {turnrecord['mismatchnote']}")
+            # If a mismatch was detected, print it.
+            if TurnRecord["mismatchnote"] != "none":
+                print(f"Mismatch: {TurnRecord['mismatchnote']}")
 
             # Print the assistant reply.
-            print(f"\nAssistant: {assistantreply}\n")
+            print(f"\nAssistant: {AssistantReply}\n")
 
-            # Speak the assistant reply if enabled.
-            voice.Speak(assistantreply)
+            # Speak the assistant reply if voice output is enabled.
+            Voice.Speak(AssistantReply)
 
-            # Print current scores.
-            Printscores(currentscores)
+            # Print the updated session scores.
+            PrintScores(CurrentScores)
 
-            # Decide whether to ask one adaptive follow-up.
-            if Shouldaskfollowup(turnrecord, currentscores):
-                # Build the follow-up question with the LLM or fallback logic.
-                followupquestion = llm.Buildfollowupquestion(turnrecord, currentscores)
+            # Decide whether one follow-up question should be asked.
+            if ShouldAskFollowUp(TurnRecord, CurrentScores):
 
-                # If a non-empty follow-up exists, ask it.
-                if followupquestion:
-                    # Print the follow-up.
-                    print(f"Follow-up: {followupquestion}")
+                # Build the follow-up question using the LLM or the fallback logic.
+                FollowUpQuestion = Llm.BuildFollowUpQuestion(TurnRecord, CurrentScores)
 
-                    # Speak the follow-up if enabled.
-                    voice.Speak(followupquestion)
+                # If the follow-up question is not empty, ask it.
+                if FollowUpQuestion:
 
-                    # Start a new capture window for the follow-up answer.
-                    tracker.Capturebegin(question["key"])
+                    # Print the follow-up question.
+                    print(f"Follow-up: {FollowUpQuestion}")
 
-                    # Get the follow-up answer.
-                    followupanswer, followupmodality = Getuseranswer(inputmode, voice)
+                    # Speak the follow-up question if voice output is enabled.
+                    Voice.Speak(FollowUpQuestion)
 
-                    # Stop capture and summarize follow-up emotion.
-                    followupsummary = tracker.Captureend()
+                    # Start a new answer-window capture for the follow-up.
+                    Tracker.CaptureBegin(Question["key"])
 
-                    # If the user quits during the follow-up, stop the interview loop.
-                    if followupanswer.lower() in {"quit", "exit"}:
+                    # Collect the follow-up answer.
+                    FollowUpAnswer, FollowUpModality = GetUserAnswer(InputMode, Voice)
+
+                    # Stop the follow-up capture window and summarize it.
+                    # Also provides most dominant emotion.
+                    FollowUpSummary = Tracker.CaptureEnd()
+
+                    # If the user quits during the follow-up, stop the loop.
+                    if FollowUpAnswer.lower() in {"quit", "exit"}:
                         break
 
-                    # Add the follow-up turn into the score engine.
-                    followuprecord = scorer.Addturn(
-                        questionkey=question["key"],
-                        questiontext=followupquestion,
-                        askedtext=followupquestion,
-                        answertext=followupanswer,
-                        inputmodality=followupmodality,
-                        emotionsummary=followupsummary,
+                    # Score the follow-up turn.
+                    FollowUpRecord = Scorer.AddTurn(
+                        QuestionKey=Question["key"],
+                        QuestionText=FollowUpQuestion,
+                        AnswerText=FollowUpAnswer,
+                        EmotionSummary=FollowUpSummary,
+                        AskedText=FollowUpQuestion,
+                        InputModality=FollowUpModality,
                     )
 
-                    # Mark this as a follow-up turn.
-                    followuprecord["isfollowup"] = True
+                    # Mark the turn as a follow-up.
+                    FollowUpRecord["isfollowup"] = True
 
-                    # Link it to the core question key.
-                    followuprecord["parentquestionkey"] = question["key"]
+                    # Store the parent question key for clarity.
+                    FollowUpRecord["parentquestionkey"] = Question["key"]
 
-                    # Recompute scores after the follow-up.
-                    currentscores = scorer.Currentscores()
+                    # Recompute the running session scores.
+                    CurrentScores = Scorer.CurrentScores()
 
-                    # Generate the assistant reply for the follow-up.
-                    followupreply = llm.Buildturnreply(followuprecord, currentscores)
+                    # Ask the LLM for the assistant reply to the follow-up.
+                    FollowUpReply = Llm.BuildTurnReply(FollowUpRecord, CurrentScores)
 
-                    # Save that reply.
-                    followuprecord["assistantreply"] = followupreply
+                    # Save the reply into the follow-up record.
+                    FollowUpRecord["assistantreply"] = FollowUpReply
 
-                    # Save the follow-up record into session history.
-                    sessionrecords.append(followuprecord)
+                    # Append the follow-up record to the full session history.
+                    SessionRecords.append(FollowUpRecord)
 
-                    # Print the follow-up reply.
-                    print(f"\nAssistant: {followupreply}\n")
+                    # Print the assistant reply to the follow-up.
+                    print(f"\nAssistant: {FollowUpReply}\n")
 
-                    # Speak the follow-up reply if enabled.
-                    voice.Speak(followupreply)
+                    # Speak the assistant reply if voice output is enabled.
+                    Voice.Speak(FollowUpReply)
 
-                    # Print updated scores.
-                    Printscores(currentscores)
+                    # Print the updated scores after the follow-up.
+                    PrintScores(CurrentScores)
 
-        # After all turns, compute final scores.
-        finalscores = scorer.Currentscores()
+        # After the question loop ends, compute final session scores.
+        FinalScores = Scorer.CurrentScores()
 
-        # If we collected at least one turn, build final outputs.
-        if sessionrecords:
-            # Tell the user the final summary is being built.
+        # Only build exports if at least one answer was actually recorded.
+        if SessionRecords:
+
+            # Tell the user that the final summary is being generated.
             print("\nGenerating final journal summary...\n")
 
-            # Ask the LLM to build the final reflection.
-            finalsummary = llm.Buildfinalsummary(sessionrecords, finalscores)
+            # Ask the LLM to generate the final reflective summary.
+            FinalSummary = Llm.BuildFinalSummary(SessionRecords, FinalScores)
 
-            # Print the final summary.
-            print(finalsummary)
+            # Print the final summary to the terminal.
+            print(FinalSummary)
 
             # Print the final score snapshot.
-            Printscores(finalscores)
+            PrintScores(FinalScores)
 
-            # Speak a short completion line if output is enabled.
-            voice.Speak("Your final journal summary is ready.")
+            # Speak a short completion message if voice output is enabled.
+            Voice.Speak("Your final journal summary is ready.")
 
-            # Save both JSON and DOCX outputs.
-            paths = exporter.Saveall(
-                sessionrecords=sessionrecords,
-                finalscores=finalscores,
-                finalsummary=finalsummary,
-                metadata=metadata,
+            # Save JSON and DOCX outputs.
+            Paths = Exporter.SaveAll(
+                SessionRecords=SessionRecords,
+                FinalScores=FinalScores,
+                FinalSummary=FinalSummary,
+                Metadata=Metadata,
             )
 
-            # Print output file locations.
-            print(f"\nJSON saved to: {paths['jsonpath']}")
-            print(f"DOCX saved to: {paths['docxpath']}\n")
+            # Print where the output files were saved.
+            print(f"\nJSON saved to: {Paths['jsonpath']}")
+            print(f"DOCX saved to: {Paths['docxpath']}\n")
 
-    # Handle Ctrl+C cleanly.
+    # If the user presses Ctrl+C, show a short stop message.
     except KeyboardInterrupt:
         print("\nStopped by user.")
 
-    # Always stop the tracker on exit.
+    # Always stop the tracker whether the session finished normally or not.
     finally:
-        tracker.Stop()
+        Tracker.Stop()
 
 
-# Python requires this exact entrypoint check.
+# This entry-point check means `Main()` runs only when this file is executed directly.
 if __name__ == "__main__":
     Main()
