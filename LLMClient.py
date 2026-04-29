@@ -1,305 +1,316 @@
 """
-OpenRouter text client for the emotion-aware journaling assistant.
+Simple OpenRouter text client for the emotion-aware journaling assistant.
 
-Step-by-step role of this file:
-1. Read the OpenRouter API key from `.env` through `Config.Secret(...)`.
-2. Read the selected text model from `config.yml`.
-3. Send structured messages to OpenRouter's chat completions endpoint.
-4. Build turn-level assistant replies using the user answer, emotion summary, and scores.
-5. Build adaptive follow-up questions when the session logic asks for them.
-6. Build the final reflective journal summary at the end of the session.
-7. Provide local fallback replies if OpenRouter fails, has no credits, or the model is unavailable.
+What this file does:
+1. It reads the OpenRouter API key from `.env`.
+2. It reads the selected OpenRouter text model from `config.yml`.
+3. It sends normal chat-completion requests to OpenRouter.
+4. It builds one assistant reply after each journal answer.
+5. It builds one local rule-based follow-up question when the app needs more detail.
+6. It builds the final reflective journal summary at the end of the session.
+7. It uses local fallback text when the API key, internet, credits, or model name fail.
 
-Why this file exists:
-- The main app should not contain HTTP request code.
-- LLM prompts should be centralized so we can improve them later.
-- Fallback text keeps the journaling flow usable even when API calls fail.
+Why this file is now simpler:
+- The old version had separate fallback functions for every LLM task.
+- This version keeps fallback text directly inside the method that needs it.
+- This makes the control flow easier to read: build prompt, call API, use fallback if needed.
 
-How it connects to the full pipeline:
-- `JournalAssistBot.py` collects the user's answer and emotion summary.
-- `ScoreEngine.py` converts that turn into scores.
-- `LLMClient.py` receives the turn record plus score snapshot and asks OpenRouter for language.
-- If OpenRouter fails, this file returns deterministic fallback text.
+How this file connects to the whole pipeline:
+1. `JournalAssistBot.py` creates `Llm = LLMClient()`.
+2. After each answer, `JournalAssistBot.py` calls `Llm.BuildTurnReply(...)`.
+3. If one follow-up is needed, `JournalAssistBot.py` calls `Llm.BuildFollowUpQuestion(...)`.
+4. At the end, `JournalAssistBot.py` calls `Llm.BuildFinalSummary(...)`.
+5. This file returns plain text only; it does not control the webcam, voice, scoring, or exports.
+
+Important Python syntax used here:
+- `class LLMClient:` creates an object blueprint.
+- `def Name(...):` creates a function or class method.
+- `self` means the current object.
+- A dictionary like `{"role": "user", "content": "hello"}` stores named values.
+- A list like `[MessageOne, MessageTwo]` stores ordered values.
+- `try ... except ...` lets the app continue when the API request fails.
+- `return Value` sends a value back to the caller.
 """
 
-# Import os so we can read API key and model config from env.
-import os
-# Import requests for HTTP calls to OpenRouter.
+# Import `requests` because OpenRouter is called through an HTTPS web request.
 import requests
-# Import load_dotenv so .env values load automatically.
+
+# Import `load_dotenv` because API keys are stored privately in `.env`.
 from dotenv import load_dotenv
+
+# Import `Config` because model names and secrets should not be hard-coded in this file.
 from config import Config
 
-# Load .env once when this module is imported.
+
+# Load `.env` as soon as this file is imported, so secrets are available before the class is used.
 load_dotenv()
 
 
-# This class handles OpenRouter text calls only.
-# Voice is handled separately by VoiceEngine.
+# Define the class that handles all text-LLM communication.
 class LLMClient:
     """
-    Handles all text-based LLM communication for the assistant.
+    Small OpenRouter client used by the main app.
 
-    What this class stores:
-    - `apikey`: the OpenRouter secret used for authentication.
-    - `modelname`: the OpenRouter model name selected in config.
-    - `baseurl`: the endpoint where chat completion requests are sent.
+    What the object stores:
+    - `self.ApiKey`: the private OpenRouter API key.
+    - `self.ModelName`: the selected text model from `config.yml`.
+    - `self.BaseUrl`: the OpenRouter endpoint for chat completions.
 
-    Why:
-    - Keeping these details inside one class makes LLM calls easy to replace later.
+    Why this class exists:
+    - The main app should not contain HTTP request code.
+    - Prompt building should stay in one place.
+    - API failure handling should stay in one place.
     """
 
-    def __init__(self, modelname=None):
+    # `__init__` is the constructor; Python runs it automatically when `LLMClient()` is created.
+    def __init__(self, ModelName=None):
         """
-        Initialize the LLM client.
+        Create the LLM client and read configuration.
 
         Parameters:
-        - modelname: optional override for the text model.
+        - `ModelName`: optional direct model override.
 
-        Why:
-        - Most runs use `config.yml`.
-        - Passing `modelname` directly is useful for experiments.
+        How this function works:
+        1. Create a `Config` object.
+        2. Read the API key from environment variables.
+        3. Read the model name from config unless the caller passed one.
+        4. Store the fixed OpenRouter chat endpoint.
         """
 
-        # Create a Config object so this client can read `.env` and `config.yml`.
-        config = Config()
+        # Create the config reader object.
+        ConfigObject = Config()
 
-        # Read the API key from env.
-        self.apikey = config.Secret("OPENROUTERAPIKEY") or config.Secret("OPENROUTER_API_KEY")
+        # Read the API key using the compact environment variable name first.
+        FirstKey = ConfigObject.Secret("OPENROUTERAPIKEY")
 
-        # If no key exists, fail early with a clear error.
-        if not self.apikey:
-            raise RuntimeError("No OpenRouter API key found.")
+        # Read the API key using the underscore environment variable name as a backup.
+        SecondKey = ConfigObject.Secret("OPENROUTER_API_KEY")
 
-        # Store the chosen text model.
-        self.modelname = (
-            modelname
-            or config.Get("openrouter.textmodel", "openai/gpt-4.1-mini")
-        )
+        # Store whichever API key was found first.
+        self.ApiKey = FirstKey or SecondKey
 
-        # Store the OpenRouter endpoint.
-        self.baseurl = "https://openrouter.ai/api/v1/chat/completions"
+        # Read the configured model name unless a model name was directly provided.
+        self.ModelName = ModelName or ConfigObject.Get("openrouter.textmodel", "openai/gpt-4.1-mini")
 
-    def Chat(self, messages, temperature=0.5):
+        # Store the OpenRouter chat-completions URL.
+        self.BaseUrl = "https://openrouter.ai/api/v1/chat/completions"
+
+    # Define the one low-level API method used by the rest of this file.
+    def Chat(self, Messages, Temperature=0.5):
         """
-        Send messages to OpenRouter and return assistant text.
+        Send messages to OpenRouter and return the assistant text.
 
         Parameters:
-        - messages: list of chat messages in OpenAI/OpenRouter format.
-        - temperature: controls response randomness.
+        - `Messages`: a list of chat messages.
+        - `Temperature`: how creative the model should be.
 
-        Why:
-        - All prompt-building methods call this one method.
-        - Centralizing HTTP behavior makes error handling consistent.
+        Return value:
+        - A string if the API succeeds.
+        - `None` if the API fails.
 
-        How:
-        - Build headers with bearer-token authentication.
-        - Build JSON payload with model, messages, and temperature.
-        - POST the payload to OpenRouter.
-        - Parse the first assistant message from the response.
+        Why this function is separate:
+        - `BuildTurnReply(...)` and `BuildFinalSummary(...)` both need the same API logic.
+        - Keeping the HTTP call here avoids repeating request code.
         """
 
-        # Use try so billing/model/provider issues fall back cleanly.
+        # If there is no key, the app cannot call OpenRouter.
+        if not self.ApiKey:
+
+            # Print a clear message for the user.
+            print("OpenRouter API key not found.")
+
+            # Return `None` so the caller can use local fallback text.
+            return None
+
+        # Use `try` so network, payment, or model errors do not crash the whole journal app.
         try:
-            # Build auth headers.
-            headers = {
-                "Authorization": f"Bearer {self.apikey}",
+
+            # Build the HTTP headers required by OpenRouter.
+            Headers = {
+                "Authorization": f"Bearer {self.ApiKey}",
                 "Content-Type": "application/json",
             }
 
-            # Build the JSON payload.
-            payload = {
-                "model": self.modelname,
-                "messages": messages,
-                "temperature": temperature,
+            # Build the JSON body expected by the chat-completions endpoint.
+            Payload = {
+                "model": self.ModelName,
+                "messages": Messages,
+                "temperature": Temperature,
             }
 
-            # Send the request.
-            response = requests.post(
-                self.baseurl,
-                headers=headers,
-                json=payload,
+            # Send the POST request to OpenRouter.
+            Response = requests.post(
+                self.BaseUrl,
+                headers=Headers,
+                json=Payload,
                 timeout=90,
             )
 
-            # Raise if HTTP returned failure.
-            response.raise_for_status()
+            # Convert HTTP error responses like 402 or 404 into Python exceptions.
+            Response.raise_for_status()
 
-            # Parse the JSON response.
-            data = response.json()
+            # Parse the JSON response body into a Python dictionary.
+            Data = Response.json()
 
-            # Return assistant text.
-            return data["choices"][0]["message"]["content"].strip()
+            # Read the first assistant message from the OpenRouter response.
+            Text = Data["choices"][0]["message"]["content"]
 
-        # If anything fails, print the error and return None.
-        except Exception as exc:
-            print(f"OpenRouter text call failed: {exc}")
+            # Remove leading and trailing whitespace before returning the text.
+            return Text.strip()
+
+        # Catch any exception produced by the request, JSON parsing, or response shape.
+        except Exception as Error:
+
+            # Print the failure reason so the user can diagnose API key, credit, or model issues.
+            print(f"OpenRouter text call failed: {Error}")
+
+            # Return `None` so the caller can continue with deterministic fallback text.
             return None
 
-    def Buildturnreply(self, turnrecord, scoresnapshot):
+    # Define the method that creates one assistant reply after one user answer.
+    def BuildTurnReply(self, TurnRecord, ScoreSnapshot):
         """
-        Build the assistant's response after one user answer.
+        Build one assistant reply for one journal turn.
 
         Parameters:
-        - turnrecord: one structured turn from `ScoreEngine.Addturn(...)`.
-        - scoresnapshot: current aggregate scores after that turn.
+        - `TurnRecord`: one scored answer from `ScoreEngine.py`.
+        - `ScoreSnapshot`: current session-level score summary.
 
-        Why:
-        - The response should consider both what the user said and what the camera detected.
-        - The prompt reminds the LLM that facial emotion is a soft signal, not certain truth.
-
-        How:
-        - Create a system prompt that defines safe assistant behavior.
-        - Create a user prompt containing answer, emotion, valence, arousal, mismatch, and scores.
-        - Call OpenRouter through `Chat(...)`.
-        - Fall back to rule-based local text if the API fails.
+        How this function works:
+        1. Build a short system prompt that defines the assistant behavior.
+        2. Build a compact user prompt with answer text, emotion, mismatch, and scores.
+        3. Send both prompts to OpenRouter through `Chat(...)`.
+        4. Return the API reply if it exists.
+        5. Otherwise return a local safe reply.
         """
 
-        # Define the behavior instructions for the LLM.
-        systemprompt = (
+        # Store the system instructions in one string.
+        SystemPrompt = (
             "You are an emotion-aware structured journaling assistant. "
-            "Use facial emotion as a soft cue only, not as certain truth. "
-            "Be calm, concise, supportive, and practical. "
+            "Use facial emotion only as a soft cue, never as certain truth. "
+            "Be calm, practical, and supportive. "
             "Reply in 2 to 4 sentences. "
             "Do not diagnose mental health conditions."
         )
 
-        # Build the detailed context message for this turn.
-        userprompt = (
-            f"Question domain: {turnrecord['questionkey']}\n"
-            f"Question shown: {turnrecord['askedtext']}\n"
-            f"User answer: {turnrecord['answertext']}\n"
-            f"Dominant facial emotion: {turnrecord['dominantemotion']}\n"
-            f"Confidence: {turnrecord['confidence']:.2f}\n"
-            f"Valence: {turnrecord['valence']:.2f}\n"
-            f"Arousal: {turnrecord['arousal']:.2f}\n"
-            f"Emotion intensity: {turnrecord['emotionintensity']:.2f}\n"
-            f"Mismatch note: {turnrecord['mismatchnote']}\n\n"
-            f"Scores so far:\n"
-            f"- stress: {scoresnapshot['stress']:.1f}/10\n"
-            f"- happiness: {scoresnapshot['happiness']:.1f}/10\n"
-            f"- productivity: {scoresnapshot['productivity']:.1f}/10\n"
-            f"- emotional balance: {scoresnapshot['emotionalbalance']:.1f}/10\n"
-            f"- overall day: {scoresnapshot['overallday']:.1f}/10\n"
+        # Store the user-specific turn information in one compact prompt string.
+        UserPrompt = (
+            f"Question domain: {TurnRecord['questionkey']}\n"
+            f"Question shown: {TurnRecord['askedtext']}\n"
+            f"User answer: {TurnRecord['answertext']}\n"
+            f"Detected facial emotion: {TurnRecord['dominantemotion']}\n"
+            f"Emotion tone: {TurnRecord['emotiontone']}\n"
+            f"Text tone: {TurnRecord['texttone']}\n"
+            f"Confidence: {TurnRecord['confidence']:.2f}\n"
+            f"Mismatch note: {TurnRecord['mismatchnote']}\n"
+            f"Current stress: {ScoreSnapshot['stress']:.1f}/10\n"
+            f"Current happiness: {ScoreSnapshot['happiness']:.1f}/10\n"
+            f"Current productivity: {ScoreSnapshot['productivity']:.1f}/10\n"
+            f"Current overall day: {ScoreSnapshot['overallday']:.1f}/10\n"
         )
 
-        # Send the system prompt and turn context to the model.
-        response = self.Chat(
+        # Send the prompt pair to the API.
+        Response = self.Chat(
             [
-                {"role": "system", "content": systemprompt},
-                {"role": "user", "content": userprompt},
+                {"role": "system", "content": SystemPrompt},
+                {"role": "user", "content": UserPrompt},
             ],
-            temperature=0.5,
+            Temperature=0.5,
         )
 
-        # If OpenRouter returned text, use that real model response.
-        if response:
-            return response
+        # If the API returned usable text, return it.
+        if Response:
+            return Response
 
-        # If the API failed, use the local fallback so the app still continues.
-        return self.Fallbackturnreply(turnrecord, scoresnapshot)
+        # If the face or scores suggest stress, return a calming local fallback.
+        if TurnRecord["emotiontone"] == "negative" or ScoreSnapshot["stress"] >= 7.0:
+            return "It sounds like this part of the day carried some pressure. A smaller and more manageable next step tomorrow may help."
 
-    def Buildfollowupquestion(self, turnrecord, scoresnapshot):
+        # If the face or scores suggest a positive turn, return a reinforcing local fallback.
+        if TurnRecord["emotiontone"] == "positive" or ScoreSnapshot["happiness"] >= 7.0:
+            return "There seems to be something worth carrying forward from this moment. It may help to notice what supported that feeling."
+
+        # Otherwise return a neutral supportive fallback.
+        return "Thanks for sharing that. Noticing the pattern clearly is already a useful step for tomorrow."
+
+    # Define the method that builds one follow-up question.
+    def BuildFollowUpQuestion(self, TurnRecord, ScoreSnapshot):
         """
-        Build one adaptive follow-up question.
+        Build one short follow-up question using simple local rules.
 
-        Parameters:
-        - turnrecord: the previous user turn.
-        - scoresnapshot: current session scores.
-
-        Why:
-        - Follow-ups make the assistant feel adaptive instead of rigid.
-        - The question can focus on sadness, fear, anger, stress, mismatch, or productivity.
-
-        How:
-        - Ask the LLM for exactly one short question.
-        - If the LLM fails, choose a local fallback question from emotion/score rules.
+        Why this does not call the LLM:
+        - It reduces API cost.
+        - It still makes the app adaptive.
+        - It keeps the flow predictable for demos.
         """
 
-        # Define a short system prompt that asks for one question only.
-        systemprompt = (
-            "You are an emotion-aware structured journaling assistant. "
-            "Generate one short follow-up question based on the user's answer, "
-            "facial emotion summary, and current scores. "
-            "Return only the question. No explanation."
-        )
+        # If text and facial emotion appear mismatched, ask about the difference gently.
+        if TurnRecord["mismatchnote"] != "none":
+            return "What felt different inside compared with how the answer sounded?"
 
-        # Build the user prompt with the previous answer and current state.
-        userprompt = (
-            f"Question domain: {turnrecord['questionkey']}\n"
-            f"Question asked: {turnrecord['askedtext']}\n"
-            f"User answer: {turnrecord['answertext']}\n"
-            f"Detected emotion: {turnrecord['dominantemotion']}\n"
-            f"Confidence: {turnrecord['confidence']:.2f}\n"
-            f"Valence: {turnrecord['valence']:.2f}\n"
-            f"Arousal: {turnrecord['arousal']:.2f}\n"
-            f"Mismatch note: {turnrecord['mismatchnote']}\n"
-            f"Stress score: {scoresnapshot['stress']:.1f}/10\n"
-            f"Happiness score: {scoresnapshot['happiness']:.1f}/10\n"
-            f"Productivity score: {scoresnapshot['productivity']:.1f}/10\n"
-        )
+        # If the session stress score is high, ask about the pressure source.
+        if ScoreSnapshot["stress"] >= 7.0:
+            return "What felt most heavy or pressuring in that moment?"
 
-        # Ask OpenRouter for the follow-up question.
-        response = self.Chat(
-            [
-                {"role": "system", "content": systemprompt},
-                {"role": "user", "content": userprompt},
-            ],
-            temperature=0.4,
-        )
+        # If the productivity question had a low productivity score, ask about blockers.
+        if TurnRecord["questionkey"] == "productivity" and ScoreSnapshot["productivity"] <= 4.0:
+            return "What do you think got most in the way of progress today?"
 
-        # If a model response exists, return only the first line to keep it short.
-        if response:
-            return response.strip().split("\n")[0]
+        # If sadness or fear was detected, ask for the feeling underneath.
+        if TurnRecord["dominantemotion"] in {"sad", "fear"}:
+            return "What do you think was sitting underneath that feeling?"
 
-        # If the model call fails, use the local rule-based fallback question.
-        return self.Fallbackfollowupquestion(turnrecord, scoresnapshot)
+        # If anger-like emotion was detected, ask about the trigger.
+        if TurnRecord["dominantemotion"] in {"anger", "disgust", "contempt"}:
+            return "What part of that felt frustrating or difficult to accept?"
 
-    def Buildfinalsummary(self, sessionrecords, finalscores):
+        # If the answer was very short, ask for one concrete detail.
+        if len(TurnRecord["answertext"].split()) <= 3:
+            return "Can you add one specific detail about that?"
+
+        # Return an empty string so the caller can skip the follow-up if nothing special is needed.
+        return ""
+
+    # Define the method that creates the final journal summary.
+    def BuildFinalSummary(self, SessionRecords, FinalScores):
         """
         Build the final reflective journal summary.
 
         Parameters:
-        - sessionrecords: all core and follow-up turns from the session.
-        - finalscores: aggregate scores computed by the scorer.
+        - `SessionRecords`: list of all scored turns.
+        - `FinalScores`: final session-level scores.
 
-        Why:
-        - The final product should not just be a chat transcript.
-        - It should become a structured journal reflection with patterns and suggestions.
-
-        How:
-        - Convert all turn records into a compact transcript string.
-        - Ask the LLM to output five required sections.
-        - Fall back to a local structured summary if the API fails.
+        How this function works:
+        1. Convert the session into compact transcript lines.
+        2. Ask OpenRouter for a structured final reflection.
+        3. Use a local structured summary if OpenRouter fails.
         """
 
-        # Store readable transcript lines before joining them into one prompt.
-        transcriptlines = []
+        # Start an empty list that will hold readable transcript chunks.
+        TranscriptLines = []
 
-        # Loop through every collected turn in order.
-        for idx, row in enumerate(sessionrecords, start=1):
-            # Mark each turn as a core question or a follow-up.
-            prefix = "Follow-up" if row.get("isfollowup") else "Core"
+        # Loop over each recorded turn and number it from 1.
+        for Index, Row in enumerate(SessionRecords, start=1):
 
-            # Add a compact multi-line description of the turn.
-            transcriptlines.append(
-                f"Turn {idx} ({prefix})\n"
-                f"Domain: {row['questionkey']}\n"
-                f"Question: {row['questiontext']}\n"
-                f"Answer: {row['answertext']}\n"
-                f"Emotion: {row['dominantemotion']} ({row['confidence']:.2f})\n"
-                f"Valence: {row['valence']:.2f}\n"
-                f"Arousal: {row['arousal']:.2f}\n"
-                f"Mismatch: {row['mismatchnote']}\n"
+            # Decide whether the row was a core question or a follow-up question.
+            TurnType = "Follow-up" if Row.get("isfollowup") else "Core"
+
+            # Add one compact block of text for this turn.
+            TranscriptLines.append(
+                f"Turn {Index} ({TurnType})\n"
+                f"Domain: {Row['questionkey']}\n"
+                f"Question: {Row['askedtext']}\n"
+                f"Answer: {Row['answertext']}\n"
+                f"Emotion: {Row['dominantemotion']} ({Row['confidence']:.2f})\n"
+                f"Text tone: {Row['texttone']}\n"
+                f"Mismatch: {Row['mismatchnote']}\n"
             )
 
-        # Define the exact final-summary format expected from the model.
-        systemprompt = (
+        # Build the system prompt that tells the model exactly what sections to output.
+        SystemPrompt = (
             "You are an emotion-aware structured journaling assistant. "
-            "Write a concise final reflection based on the user's answers, "
-            "emotion summaries, scores, and follow-up responses. "
-            "Treat facial emotion as a soft cue only. "
-            "Output exactly in this structure:\n"
+            "Write a concise final reflection using the user's answers and soft facial-emotion cues. "
+            "Output exactly these sections:\n"
             "1. Overall reflection\n"
             "2. Key patterns by domain\n"
             "3. Emotion-text mismatches\n"
@@ -307,163 +318,58 @@ class LLMClient:
             "5. Short journal entry"
         )
 
-        # Build the final prompt with transcript plus final scores.
-        userprompt = (
+        # Build the user prompt by joining transcript text and final scores.
+        UserPrompt = (
             "Session transcript:\n\n"
-            + "\n".join(transcriptlines)
+            + "\n".join(TranscriptLines)
             + "\nFinal scores:\n"
-            + f"- stress: {finalscores['stress']:.1f}/10\n"
-            + f"- happiness: {finalscores['happiness']:.1f}/10\n"
-            + f"- productivity: {finalscores['productivity']:.1f}/10\n"
-            + f"- emotional balance: {finalscores['emotionalbalance']:.1f}/10\n"
-            + f"- overall day: {finalscores['overallday']:.1f}/10\n"
-            + f"- dominant emotion: {finalscores['dominantemotion']}\n"
-            + f"- mismatch count: {finalscores['mismatchcount']}\n"
+            + f"- stress: {FinalScores['stress']:.1f}/10\n"
+            + f"- happiness: {FinalScores['happiness']:.1f}/10\n"
+            + f"- productivity: {FinalScores['productivity']:.1f}/10\n"
+            + f"- overall day: {FinalScores['overallday']:.1f}/10\n"
+            + f"- dominant emotion: {FinalScores['dominantemotion']}\n"
+            + f"- mismatch count: {FinalScores['mismatchcount']}\n"
         )
 
-        # Ask OpenRouter to generate the final journal reflection.
-        response = self.Chat(
+        # Ask OpenRouter for the final summary.
+        Response = self.Chat(
             [
-                {"role": "system", "content": systemprompt},
-                {"role": "user", "content": userprompt},
+                {"role": "system", "content": SystemPrompt},
+                {"role": "user", "content": UserPrompt},
             ],
-            temperature=0.6,
+            Temperature=0.5,
         )
 
-        # If the model succeeds, return its final summary.
-        if response:
-            return response
+        # If the API returned a final summary, use it.
+        if Response:
+            return Response
 
-        # If the API fails, return a local fallback summary.
-        return self.Fallbackfinalsummary(sessionrecords, finalscores)
+        # Start an empty list for local domain-pattern lines.
+        DomainLines = []
 
-    def Fallbackturnreply(self, turnrecord, scoresnapshot):
-        """
-        Generate a simple assistant reply without using the API.
+        # Loop over the session records to build simple fallback pattern lines.
+        for Row in SessionRecords:
 
-        Why:
-        - The journaling session should still work when OpenRouter returns 402/404/network errors.
-
-        How:
-        - Use mismatch, stress, happiness, and productivity thresholds.
-        - Return a short supportive response.
-        """
-
-        # If text and facial emotion disagree, invite gentle reflection.
-        if turnrecord["mismatchnote"] != "none":
-            return (
-                "I noticed a possible difference between what you said and what your expression suggested. "
-                "That may be worth reflecting on a little more."
+            # Add one simple summary line per turn.
+            DomainLines.append(
+                f"- {Row['questionkey']}: emotion={Row['dominantemotion']}, "
+                f"stress={Row['stressscore']:.1f}, happiness={Row['happinessscore']:.1f}, "
+                f"productivity={Row['productivityscore']:.1f}"
             )
 
-        # If stress is high, focus on reducing pressure.
-        if scoresnapshot["stress"] >= 7.0:
-            return (
-                "That sounds like a heavy part of your day. Try identifying one small part you can control tomorrow."
-            )
-
-        # If happiness is high, reinforce what worked.
-        if scoresnapshot["happiness"] >= 7.0:
-            return (
-                "There seems to be a positive thread here. It may help to notice what created it and how to repeat it."
-            )
-
-        # If productivity is low, suggest a smaller next step.
-        if scoresnapshot["productivity"] <= 4.0:
-            return (
-                "It sounds like productivity may have felt difficult today. A smaller next step tomorrow may help."
-            )
-
-        # Default response when no strong rule is triggered.
-        return "Thank you for sharing that. It helps build a clearer reflection of your day."
-
-    def Fallbackfollowupquestion(self, turnrecord, scoresnapshot):
-        """
-        Generate a simple follow-up question without using the API.
-
-        Why:
-        - Follow-up behavior should continue even when OpenRouter is unavailable.
-
-        How:
-        - Select a question based on mismatch, emotion, stress, or productivity.
-        """
-
-        # If there is a mismatch, ask whether the answer missed another layer.
-        if turnrecord["mismatchnote"] != "none":
-            return "Is there another layer to that experience that your words did not fully capture?"
-
-        # Read the dominant emotion for simpler conditions below.
-        emotion = turnrecord["dominantemotion"]
-
-        # Sadness, fear, or high stress gets a gentle burden-focused question.
-        if emotion in {"sad", "fear"} or scoresnapshot["stress"] >= 7.0:
-            return "What part of that felt heaviest or hardest to carry?"
-
-        # Anger gets a frustration/unfairness question.
-        if emotion == "anger":
-            return "What part of that situation felt frustrating or unfair?"
-
-        # Happiness gets a positive-pattern question.
-        if emotion == "happy":
-            return "What helped create that positive moment?"
-
-        # Low productivity on the productivity question gets a blocker-focused question.
-        if turnrecord["questionkey"] == "productivity" and scoresnapshot["productivity"] <= 4.0:
-            return "What was the biggest blocker that made productivity difficult?"
-
-        # Empty string means no fallback follow-up is needed.
-        return ""
-
-    def Fallbackfinalsummary(self, sessionrecords, finalscores):
-        """
-        Build a final summary without using OpenRouter.
-
-        Why:
-        - The app should still produce a journal even if the LLM API fails.
-
-        How:
-        - Create fixed headings.
-        - Insert final scores.
-        - Add one pattern line for every turn.
-        - Add simple next-day suggestions.
-        """
-
-        # Start the summary with overall scores and the second section heading.
-        lines = [
-            "1. Overall reflection",
-            (
-                f"Your day looks mixed overall. Stress was {finalscores['stress']:.1f}/10, "
-                f"happiness was {finalscores['happiness']:.1f}/10, and productivity was "
-                f"{finalscores['productivity']:.1f}/10."
-            ),
-            "",
-            "2. Key patterns by domain",
-        ]
-
-        # Add one compact pattern line for every recorded turn.
-        for row in sessionrecords:
-            lines.append(
-                f"- {row['questionkey']}: emotion={row['dominantemotion']}, "
-                f"valence={row['valence']:.2f}, arousal={row['arousal']:.2f}"
-            )
-
-        # Add remaining fixed sections and suggestions.
-        lines.extend(
-            [
-                "",
-                "3. Emotion-text mismatches",
-                f"- mismatch count: {finalscores['mismatchcount']}",
-                "",
-                "4. Tomorrow suggestions",
-                "- Keep one goal small and specific.",
-                "- Notice which domain raised the most stress.",
-                "- Repeat one thing that improved your mood today.",
-                "",
-                "5. Short journal entry",
-                "Today had a mix of effort, emotion, and reflection. Some parts felt heavier than others, "
-                "but there is enough here to make tomorrow more intentional.",
-            ]
+        # Return a local summary with the same five-section structure as the LLM prompt.
+        return (
+            "1. Overall reflection\n"
+            f"Your day looks mixed overall. Stress was {FinalScores['stress']:.1f}/10, "
+            f"happiness was {FinalScores['happiness']:.1f}/10, and productivity was {FinalScores['productivity']:.1f}/10.\n\n"
+            "2. Key patterns by domain\n"
+            + "\n".join(DomainLines)
+            + "\n\n3. Emotion-text mismatches\n"
+            + f"- mismatch count: {FinalScores['mismatchcount']}\n\n"
+            + "4. Tomorrow suggestions\n"
+            + "- Keep one goal small and specific.\n"
+            + "- Notice which part of the day raised the most stress.\n"
+            + "- Repeat one action that supported a better emotion.\n\n"
+            + "5. Short journal entry\n"
+            + "Today carried a mix of thought, emotion, and reflection. There is enough here to understand the day more clearly and make tomorrow more intentional."
         )
-
-        # Join all lines into one final multi-line string.
-        return "\n".join(lines)

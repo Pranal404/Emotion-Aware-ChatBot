@@ -1,736 +1,595 @@
 """
-Scoring layer for the emotion-aware journaling assistant.
+Simple Ekman-based score engine for the emotion-aware journaling assistant.
 
-Step-by-step role of this file:
-1. Receive one user answer and its emotion summary from `JournalAssistBot.py`.
-2. Convert the answer text into simple sentiment/productivity hints.
-3. Convert facial emotion labels into emotion theory values.
-4. Compute turn-level signals: stress, happiness, productivity, valence, arousal, and intensity.
-5. Detect simple mismatch cases between text sentiment and facial emotion.
-6. Store every turn record.
-7. Aggregate all turns into final session scores.
+What this file does:
+1. It receives the user's answer text from `JournalAssistBot.py`.
+2. It receives the captured facial emotion summary from `EmotionTracker.py`.
+3. It maps the detected emotion to simple Ekman-style score values.
+4. It reads a few basic word hints from the user's text.
+5. It combines face emotion and answer text into stress, happiness, and productivity scores.
+6. It detects simple mismatch cases between what the user says and what the face model sees.
+7. It stores every scored turn in `self.Records`.
+8. It calculates running session-level scores for the full journal.
 
 Why this file exists:
-- Raw emotion labels like `sad` or `anger` are not enough for the final journal.
-- The project needs interpretable scores such as stress, happiness, productivity, and emotional balance.
-- Separating scoring lets us switch between emotion theories without changing the main app.
+- The raw emotion label alone is not enough for the final journal.
+- The app needs numeric scores that are easy to print, export, and explain.
+- Keeping scoring in one file makes the whole system easier to debug.
 
-Two scoring modes:
-- RussellScorer: uses valence/arousal dimensional emotion space.
-- EkmanScorer: uses discrete basic emotion profiles.
+Why this version is simpler:
+- It uses only one scoring model: Ekman-style emotion categories.
+- It keeps only one text-analysis helper.
+- It keeps mismatch logic inside `AddTurn(...)` instead of spreading it across extra methods.
+- It still returns the same dictionary keys expected by `JournalAssistBot.py`, `LLMClient.py`, and `JournalExporter.py`.
 
-How it connects to the pipeline:
-- `EmotionTracker.py` returns the emotion summary.
-- `JournalAssistBot.py` passes answer text + emotion summary into `JournalScorer.Addturn(...)`.
-- `JournalScorer` delegates to either Russell or Ekman scoring.
-- `LLMClient.py` receives the resulting turn record and score snapshot.
+How this file connects to the whole pipeline:
+1. `JournalAssistBot.py` creates `Scorer = JournalScorer()`.
+2. After each answer, `JournalAssistBot.py` calls `Scorer.AddTurn(...)`.
+3. `AddTurn(...)` returns one `TurnRecord` dictionary.
+4. The turn record goes to the LLM, terminal output, and final DOCX export.
+5. Whenever the app needs current totals, it calls `Scorer.CurrentScores()`.
+
+Important Python syntax used here:
+- A set like `{"good", "happy"}` stores unique lookup values.
+- A dictionary like `{"stress": 7.0}` stores named values.
+- `for Item in Items:` loops over values one by one.
+- `if ... elif ... else ...` chooses one branch from multiple options.
+- `return Value` sends a result back to the caller.
 """
 
-# Import os so we can read SCOREMODE from env.
-import os
-# Import re for simple tokenization.
+# Import `re` because regular expressions help split free text into simple word tokens.
 import re
-# Import Counter for dominant emotion voting.
+
+# Import `Counter` because it quickly counts the most common emotion across the session.
 from collections import Counter
-from config import Config
 
 
-def Clamp01(value):
-    """
-    Clamp a number into the 0..1 range.
-
-    Why:
-    - Internal score signals should not go below 0 or above 1.
-    - Later we multiply these values by 10 for user-facing scores.
-    """
-
-    # Return the value after forcing it between 0.0 and 1.0.
-    return max(0.0, min(1.0, value))
-
-
-def Clamp11(value):
-    """
-    Clamp a number into the -1..1 range.
-
-    Why:
-    - Valence uses negative to positive emotion direction.
-    - Keeping it bounded avoids extreme values from small word-count heuristics.
-    """
-
-    # Return the value after forcing it between -1.0 and 1.0.
-    return max(-1.0, min(1.0, value))
-
-
-def Tokenize(text):
-    """
-    Convert user answer text into lowercase word tokens.
-
-    Why:
-    - The simple word-based scoring needs comparable lowercase words.
-    - Punctuation should not block matching words like `happy` or `stressed`.
-    """
-
-    # Use a regular expression to keep alphabetic words and apostrophes.
-    return re.findall(r"[a-zA-Z']+", text.lower())
-
-
-# Shared positive words for simple sentiment hints.
-POSITIVEWORDS = {
-    "good", "great", "nice", "happy", "calm", "fun", "enjoyed", "positive",
-    "better", "proud", "relaxed", "fine", "okay", "ok", "love", "pleasant",
-    "grateful", "thankful", "awesome",
+# Store positive words that usually indicate a better emotional tone.
+PositiveWords = {
+    "good",
+    "great",
+    "nice",
+    "happy",
+    "calm",
+    "fun",
+    "better",
+    "proud",
+    "relaxed",
+    "love",
+    "pleasant",
+    "grateful",
+    "thankful",
+    "awesome",
 }
 
-# Shared negative words for simple sentiment hints.
-NEGATIVEWORDS = {
-    "bad", "stress", "stressed", "tired", "upset", "angry", "sad", "frustrated",
-    "annoyed", "worried", "fear", "scared", "anxious", "overwhelmed", "pressure",
-    "exhausted", "drained", "hurt", "lonely",
+# Store negative words that usually indicate difficulty, pressure, or lower mood.
+NegativeWords = {
+    "bad",
+    "stress",
+    "stressed",
+    "tired",
+    "upset",
+    "angry",
+    "sad",
+    "frustrated",
+    "worried",
+    "fear",
+    "scared",
+    "anxious",
+    "overwhelmed",
+    "pressure",
+    "lonely",
+    "hurt",
+    "difficult",
+    "hard",
 }
 
-# Shared productive words for productivity hints.
-PRODUCTIVEWORDS = {
-    "productive", "finished", "done", "completed", "focused", "study", "worked",
-    "progress", "improved", "organized", "efficient", "prepared", "achieved",
+# Store words that usually suggest progress or productive activity.
+ProductiveWords = {
+    "productive",
+    "finished",
+    "done",
+    "completed",
+    "focused",
+    "study",
+    "studied",
+    "worked",
+    "progress",
+    "improved",
+    "organized",
+    "achieved",
 }
 
-# Shared unproductive words for productivity hints.
-UNPRODUCTIVEWORDS = {
-    "lazy", "wasted", "procrastinated", "behind", "stuck", "distracted",
-    "unfocused", "late", "nothing", "avoid", "delayed", "missed",
+# Store words that usually suggest blocked or reduced productivity.
+UnproductiveWords = {
+    "lazy",
+    "wasted",
+    "procrastinated",
+    "behind",
+    "stuck",
+    "distracted",
+    "unfocused",
+    "late",
+    "avoid",
+    "delayed",
+    "missed",
 }
 
-# Words that can flip meaning in the small token window before a word.
-NEGATIONS = {
-    "not", "no", "never", "hardly", "barely", "dont", "don't", "didnt", "didn't",
-    "isnt", "isn't", "wasnt", "wasn't", "cant", "can't", "couldnt", "couldn't",
+# Store negation words so simple phrases like "not good" and "not bad" are handled better.
+NegationWords = {
+    "not",
+    "no",
+    "never",
+    "dont",
+    "don't",
+    "didnt",
+    "didn't",
+    "isnt",
+    "isn't",
+    "cant",
+    "can't",
+}
+
+# Store simple Ekman-style profiles for every emotion label produced by the model.
+EmotionProfiles = {
+    "sad": {"stress": 7.0, "happiness": 2.0, "productivity": 4.0, "tone": "negative"},
+    "disgust": {"stress": 7.5, "happiness": 1.5, "productivity": 3.5, "tone": "negative"},
+    "anger": {"stress": 9.0, "happiness": 1.0, "productivity": 4.0, "tone": "negative"},
+    "contempt": {"stress": 7.0, "happiness": 1.5, "productivity": 4.0, "tone": "negative"},
+    "fear": {"stress": 9.0, "happiness": 1.0, "productivity": 3.0, "tone": "negative"},
+    "happy": {"stress": 1.0, "happiness": 9.0, "productivity": 8.0, "tone": "positive"},
+    "surprise": {"stress": 4.5, "happiness": 5.5, "productivity": 5.0, "tone": "positive"},
+    "neutral": {"stress": 3.0, "happiness": 5.0, "productivity": 5.0, "tone": "neutral"},
 }
 
 
-def Signedwordscore(tokens, positivewords, negativewords):
+# Define a helper function that keeps scores inside the 0 to 10 range.
+def Clamp(Value):
     """
-    Score answer text from negative to positive.
+    Keep one numeric score between 0 and 10.
 
-    Parameters:
-    - tokens: lowercase word list from `Tokenize`.
-    - positivewords: set of words treated as positive.
-    - negativewords: set of words treated as negative.
-
-    Why:
-    - The model uses facial emotion, but the user's words also matter.
-    - Negation handling lets phrases like `not good` become negative.
-
-    How:
-    - Positive words add score.
-    - Negative words subtract score.
-    - A negation within the previous two tokens flips the sign.
+    Why this function exists:
+    - Scores shown to the user should never go below 0.
+    - Scores shown to the user should never go above 10.
     """
 
-    # Start with neutral text sentiment.
-    score = 0.0
+    # `min(10.0, Value)` prevents the value from going above 10.
+    UpperLimited = min(10.0, Value)
 
-    # Loop through each token with its index so we can inspect nearby previous words.
-    for i, word in enumerate(tokens):
-        # Check whether a negation word appears within the two words before this token.
-        negated = any(tokens[j] in NEGATIONS for j in range(max(0, i - 2), i))
+    # `max(0.0, UpperLimited)` prevents the value from going below 0.
+    LowerLimited = max(0.0, UpperLimited)
 
-        # If this is a positive word, add positive score unless it was negated.
-        if word in positivewords:
-            score += -1.0 if negated else 1.0
-        # If this is a negative word, add negative score unless it was negated.
-        elif word in negativewords:
-            score += 1.0 if negated else -1.0
-
-    # Divide by 4 to keep typical short answers inside a stable range, then clamp.
-    return Clamp11(score / 4.0)
+    # Return the safe score.
+    return LowerLimited
 
 
-def Productivitytextscore(tokens):
+# Define a helper function that safely averages a list of numbers.
+def Average(Values):
     """
-    Score answer text for productivity hints.
+    Return the arithmetic average of a list.
 
-    Why:
-    - Productivity is one of the final project scores.
-    - Facial emotion alone cannot tell whether the user completed tasks.
-
-    How:
-    - Productive words increase the score.
-    - Unproductive words decrease the score.
-    - Nearby negation flips meaning.
+    Why this function exists:
+    - `sum(Values) / len(Values)` crashes if the list is empty.
+    - This helper gives a safe `0.0` when there are no values.
     """
 
-    # Start from neutral productivity language.
-    score = 0.0
+    # If the list is empty, return zero instead of dividing by zero.
+    if not Values:
+        return 0.0
 
-    # Loop through each token so productivity and negation can be checked.
-    for i, word in enumerate(tokens):
-        # Check for a negation in the previous two tokens.
-        negated = any(tokens[j] in NEGATIONS for j in range(max(0, i - 2), i))
-
-        # Productive words normally add score, unless negated.
-        if word in PRODUCTIVEWORDS:
-            score += -1.0 if negated else 1.0
-        # Unproductive words normally subtract score, unless negated.
-        elif word in UNPRODUCTIVEWORDS:
-            score += 1.0 if negated else -1.0
-
-    # Normalize and clamp to -1..1.
-    return Clamp11(score / 4.0)
+    # Add all values and divide by how many values exist.
+    return sum(Values) / len(Values)
 
 
-# Base class shared by Russell and Ekman scorers.
-# It keeps the records list and some common helpers.
-class BaseScorer:
+# Define a helper function that converts answer text into lowercase words.
+def Tokenize(Text):
     """
-    Shared base class for scoring modes.
+    Split free-form answer text into lowercase word tokens.
 
-    What this class provides:
-    - A list of all turn records.
-    - Common mismatch detection.
-    - Common turn-record dictionary construction.
-    - Common final score aggregation.
-
-    Why:
-    - Russell and Ekman differ in how they compute turn signals.
-    - They still need the same output shape so the rest of the app stays stable.
+    Example:
+    - Input:  "It was not bad."
+    - Output: ["it", "was", "not", "bad"]
     """
 
+    # Convert text to lowercase so "Good" and "good" are treated the same.
+    LowerText = Text.lower()
+
+    # Find all alphabetic word-like chunks, including contractions such as "don't".
+    Tokens = re.findall(r"[a-zA-Z']+", LowerText)
+
+    # Return the token list to the caller.
+    return Tokens
+
+
+# Define the scoring class used by the main application.
+class JournalScorer:
+    """
+    Score one journaling session using simple Ekman-style rules.
+
+    What this class stores:
+    - `self.Records`: every scored answer turn in order.
+
+    Why this class is useful:
+    - The main app can call one object repeatedly.
+    - The object remembers previous answers.
+    - Current session scores can be calculated whenever needed.
+    """
+
+    # `__init__` is the constructor; Python calls it automatically when `JournalScorer()` is created.
     def __init__(self):
         """
-        Initialize the shared list of records.
-
-        Why:
-        - Every scoring backend needs to remember all turns for final aggregation.
+        Create an empty scorer for a new journal session.
         """
 
-        # This list stores every turn record collected during the session.
-        self.records = []
+        # Start with no recorded turns.
+        self.Records = []
 
-    def Buildmismatch(self, textvalence, emotionvalence, confidence, nosignal):
+    # Define a method that returns the active scoring mode name.
+    def ModeName(self):
         """
-        Detect a simple mismatch between what the user says and what the face suggests.
-
-        Why:
-        - The project idea includes highlighting cases like saying "I'm fine" while looking frustrated.
-        - This is intentionally conservative and only triggers when confidence is reasonable.
+        Return the scoring mode name used in exports and metadata.
         """
 
-        # Only detect mismatches when there is a facial signal and confidence is high enough.
-        if not nosignal and confidence >= 0.55:
-            # Positive text but negative facial valence is a possible mismatch.
-            if textvalence >= 0.35 and emotionvalence <= -0.35:
-                return "answer sounds positive, but facial emotion looked negative"
+        # Return a fixed label because this simplified version uses Ekman only.
+        return "ekman"
 
-            # Negative text but positive facial valence is also a possible mismatch.
-            if textvalence <= -0.35 and emotionvalence >= 0.35:
-                return "answer sounds negative, but facial emotion looked more positive"
-
-        # Return `none` when no mismatch rule is triggered.
-        return "none"
-
-    def Buildrecord(
-        self,
-        scoremode,
-        questionkey,
-        questiontext,
-        askedtext,
-        inputmodality,
-        answertext,
-        dominantemotion,
-        confidence,
-        samplecount,
-        durationsec,
-        labeldistribution,
-        nosignal,
-        textvalence,
-        emotionvalence,
-        valence,
-        arousal,
-        emotionintensity,
-        stresssignal,
-        happinesssignal,
-        productivitysignal,
-        mismatchnote,
-    ):
+    # Define a method that returns the profile for one emotion label.
+    def GetProfile(self, Emotion):
         """
-        Build the standard dictionary for one journal turn.
+        Return the score profile for one detected emotion.
 
-        Why:
-        - `LLMClient`, `JournalExporter`, and the main app expect the same keys.
-        - Keeping this in one method prevents Russell/Ekman output drift.
+        Parameters:
+        - `Emotion`: label such as `sad`, `happy`, or `neutral`.
+
+        Return value:
+        - A dictionary containing stress, happiness, productivity, and tone.
         """
 
-        # Return one complete turn record with rounded numeric values for readability.
+        # If the emotion is known, return its profile.
+        if Emotion in EmotionProfiles:
+            return EmotionProfiles[Emotion]
+
+        # If the emotion is unknown, return the safe neutral profile.
+        return EmotionProfiles["neutral"]
+
+    # Define the one text-analysis method used by `AddTurn(...)`.
+    def GetTextSignal(self, AnswerText):
+        """
+        Convert the user's answer text into simple text scores.
+
+        What this function returns:
+        - positive word count
+        - negative word count
+        - productive word count
+        - unproductive word count
+        - text tone
+        - text-only stress score
+        - text-only happiness score
+        - text-only productivity score
+
+        Why this function stays simple:
+        - It is not trying to be a full natural-language model.
+        - It only provides lightweight hints to balance the facial emotion signal.
+        """
+
+        # Convert the raw answer into lowercase word tokens.
+        Tokens = Tokenize(AnswerText)
+
+        # Start the positive word counter at zero.
+        PositiveHits = 0
+
+        # Start the negative word counter at zero.
+        NegativeHits = 0
+
+        # Start the productive word counter at zero.
+        ProductiveHits = 0
+
+        # Start the unproductive word counter at zero.
+        UnproductiveHits = 0
+
+        # Loop through every token and its numeric position.
+        for Index, Word in enumerate(Tokens):
+
+            # Read the two words before the current word.
+            PreviousWords = Tokens[max(0, Index - 2):Index]
+
+            # Decide whether a negation appears close before the current word.
+            IsNegated = any(Item in NegationWords for Item in PreviousWords)
+
+            # Check whether the word is positive.
+            if Word in PositiveWords:
+
+                # If a positive word is negated, count it as negative.
+                if IsNegated:
+                    NegativeHits += 1
+
+                # Otherwise count it as positive.
+                else:
+                    PositiveHits += 1
+
+            # Check whether the word is negative.
+            if Word in NegativeWords:
+
+                # If a negative word is negated, count it as positive.
+                if IsNegated:
+                    PositiveHits += 1
+
+                # Otherwise count it as negative.
+                else:
+                    NegativeHits += 1
+
+            # Check whether the word suggests productivity.
+            if Word in ProductiveWords:
+
+                # If a productivity word is negated, count it as unproductive.
+                if IsNegated:
+                    UnproductiveHits += 1
+
+                # Otherwise count it as productive.
+                else:
+                    ProductiveHits += 1
+
+            # Check whether the word suggests reduced productivity.
+            if Word in UnproductiveWords:
+
+                # If an unproductive word is negated, count it as productive.
+                if IsNegated:
+                    ProductiveHits += 1
+
+                # Otherwise count it as unproductive.
+                else:
+                    UnproductiveHits += 1
+
+        # Start text-only stress at a neutral midpoint.
+        TextStress = 5.0
+
+        # Increase stress for negative language.
+        TextStress += NegativeHits * 1.4
+
+        # Decrease stress slightly for positive language.
+        TextStress -= PositiveHits * 0.8
+
+        # Start text-only happiness at a neutral midpoint.
+        TextHappiness = 5.0
+
+        # Increase happiness for positive language.
+        TextHappiness += PositiveHits * 1.5
+
+        # Decrease happiness for negative language.
+        TextHappiness -= NegativeHits * 1.4
+
+        # Start text-only productivity at a neutral midpoint.
+        TextProductivity = 5.0
+
+        # Increase productivity for productive language.
+        TextProductivity += ProductiveHits * 1.5
+
+        # Decrease productivity for unproductive language.
+        TextProductivity -= UnproductiveHits * 1.5
+
+        # If positive hits are greater than negative hits, text tone is positive.
+        if PositiveHits > NegativeHits:
+            TextTone = "positive"
+
+        # If negative hits are greater than positive hits, text tone is negative.
+        elif NegativeHits > PositiveHits:
+            TextTone = "negative"
+
+        # Otherwise the text tone is neutral.
+        else:
+            TextTone = "neutral"
+
+        # Return all text signals in one dictionary.
         return {
-            "scoremode": scoremode,
-            "questionkey": questionkey,
-            "questiontext": questiontext,
-            "askedtext": askedtext or questiontext,
-            "inputmodality": inputmodality,
-            "answertext": answertext,
-            "dominantemotion": dominantemotion,
-            "confidence": round(confidence, 4),
-            "samplecount": samplecount,
-            "durationsec": round(durationsec, 2),
-            "labeldistribution": labeldistribution,
-            "nosignal": nosignal,
-            "textvalence": round(textvalence, 4),
-            "emotionvalence": round(emotionvalence, 4),
-            "valence": round(valence, 4),
-            "arousal": round(arousal, 4),
-            "emotionintensity": round(emotionintensity, 4),
-            "stresssignal": round(stresssignal, 4),
-            "happinesssignal": round(happinesssignal, 4),
-            "productivitysignal": round(productivitysignal, 4),
-            "mismatchnote": mismatchnote,
+            "positivehits": PositiveHits,
+            "negativehits": NegativeHits,
+            "productivehits": ProductiveHits,
+            "unproductivehits": UnproductiveHits,
+            "texttone": TextTone,
+            "textstress": Clamp(TextStress),
+            "texthappiness": Clamp(TextHappiness),
+            "textproductivity": Clamp(TextProductivity),
         }
 
-    def Buildfinalscores(self):
+    # Define the main method that scores one answer turn.
+    def AddTurn(
+        self,
+        QuestionKey,
+        QuestionText,
+        AnswerText,
+        EmotionSummary,
+        AskedText=None,
+        InputModality="text",
+    ):
         """
-        Aggregate all recorded turns into final session-level scores.
+        Score one answer turn and store it.
 
-        Why:
-        - The final journal needs overall stress, happiness, productivity, balance, and day score.
+        Parameters:
+        - `QuestionKey`: short domain name such as `workstudy`.
+        - `QuestionText`: original base question.
+        - `AnswerText`: typed or spoken answer converted to text.
+        - `EmotionSummary`: facial emotion summary from `EmotionTracker.CaptureEnd()`.
+        - `AskedText`: exact question text shown to the user.
+        - `InputModality`: `text` or `voice`.
 
-        How:
-        - Average turn-level stress/happiness/productivity signals.
-        - Compute emotional balance from arousal, absolute valence, and mismatch penalty.
-        - Compute overall day from happiness, productivity, and inverse stress.
+        Step-by-step logic:
+        1. Read the dominant emotion and confidence from `EmotionSummary`.
+        2. Get the Ekman profile for that emotion.
+        3. Get simple text signals from the answer.
+        4. Blend face emotion scores with text scores.
+        5. Detect a simple mismatch if text tone and facial tone disagree.
+        6. Store and return one record dictionary.
         """
 
-        # If no records exist, return a safe neutral/zero summary.
-        if not self.records:
+        # Read the dominant emotion label from the tracker summary.
+        DominantEmotion = EmotionSummary.get("dominantemotion", "neutral")
+
+        # Read the average model confidence and convert it to a float.
+        Confidence = float(EmotionSummary.get("avgconfidence", 0.0))
+
+        # Read how many emotion samples were captured during the answer.
+        SampleCount = int(EmotionSummary.get("samplecount", 0))
+
+        # Read how many seconds the capture window lasted.
+        DurationSec = float(EmotionSummary.get("durationsec", 0.0))
+
+        # Read whether the tracker failed to collect a usable face signal.
+        NoSignal = bool(EmotionSummary.get("nosignal", False))
+
+        # Copy the label distribution for debugging and export.
+        LabelDistribution = dict(EmotionSummary.get("labeldistribution", {}))
+
+        # Get the built-in Ekman profile for the detected emotion.
+        Profile = self.GetProfile(DominantEmotion)
+
+        # Read the emotion tone from the profile.
+        EmotionTone = Profile["tone"]
+
+        # Build simple text-based signals from the user's answer.
+        TextSignal = self.GetTextSignal(AnswerText)
+
+        # If there is no face signal, mostly trust the answer text.
+        if NoSignal:
+            EmotionWeight = 0.20
+
+        # Otherwise trust the face signal according to confidence, but keep it bounded.
+        else:
+            EmotionWeight = max(0.35, min(0.75, Confidence))
+
+        # The remaining weight belongs to the text signal.
+        TextWeight = 1.0 - EmotionWeight
+
+        # Blend facial-emotion stress with text-based stress.
+        StressScore = Clamp(
+            EmotionWeight * Profile["stress"] + TextWeight * TextSignal["textstress"]
+        )
+
+        # Blend facial-emotion happiness with text-based happiness.
+        HappinessScore = Clamp(
+            EmotionWeight * Profile["happiness"] + TextWeight * TextSignal["texthappiness"]
+        )
+
+        # Blend facial-emotion productivity with text-based productivity.
+        ProductivityScore = Clamp(
+            EmotionWeight * Profile["productivity"] + TextWeight * TextSignal["textproductivity"]
+        )
+
+        # Convert the three dimensions into one overall score for this answer.
+        OverallTurnScore = Clamp(
+            (HappinessScore + ProductivityScore + (10.0 - StressScore)) / 3.0
+        )
+
+        # Start with no mismatch.
+        MismatchNote = "none"
+
+        # Only consider mismatch when the face signal exists and confidence is reasonably strong.
+        if not NoSignal and Confidence >= 0.55:
+
+            # Positive text but negative face emotion is a possible mismatch.
+            if TextSignal["texttone"] == "positive" and EmotionTone == "negative":
+                MismatchNote = "answer sounds positive, but facial emotion looked negative"
+
+            # Negative text but positive face emotion is also a possible mismatch.
+            elif TextSignal["texttone"] == "negative" and EmotionTone == "positive":
+                MismatchNote = "answer sounds negative, but facial emotion looked more positive"
+
+        # Build the final record dictionary expected by the rest of the app.
+        Record = {
+            "scoremode": "ekman",
+            "questionkey": QuestionKey,
+            "questiontext": QuestionText,
+            "askedtext": AskedText or QuestionText,
+            "inputmodality": InputModality,
+            "answertext": AnswerText,
+            "dominantemotion": DominantEmotion,
+            "emotiontone": EmotionTone,
+            "texttone": TextSignal["texttone"],
+            "confidence": round(Confidence, 4),
+            "samplecount": SampleCount,
+            "durationsec": round(DurationSec, 2),
+            "labeldistribution": LabelDistribution,
+            "nosignal": NoSignal,
+            "positivehits": TextSignal["positivehits"],
+            "negativehits": TextSignal["negativehits"],
+            "productivehits": TextSignal["productivehits"],
+            "unproductivehits": TextSignal["unproductivehits"],
+            "stressscore": round(StressScore, 2),
+            "happinessscore": round(HappinessScore, 2),
+            "productivityscore": round(ProductivityScore, 2),
+            "overallturnscore": round(OverallTurnScore, 2),
+            "mismatchnote": MismatchNote,
+        }
+
+        # Add the record to the session memory.
+        self.Records.append(Record)
+
+        # Return the record so the main app can print it, send it to the LLM, and export it.
+        return Record
+
+    # Define the method that calculates running session-level scores.
+    def CurrentScores(self):
+        """
+        Return current session scores using all stored turns.
+
+        What this function returns:
+        - average stress
+        - average happiness
+        - average productivity
+        - overall day score
+        - dominant emotion
+        - mismatch count
+        - turn count
+        """
+
+        # If there are no answers yet, return safe empty values.
+        if not self.Records:
             return {
                 "stress": 0.0,
                 "happiness": 0.0,
                 "productivity": 0.0,
-                "emotionalbalance": 0.0,
                 "overallday": 0.0,
                 "dominantemotion": "neutral",
                 "mismatchcount": 0,
+                "turncount": 0,
             }
 
-        # Start accumulators for average stress.
-        stresssum = 0.0
-        # Start accumulators for average happiness.
-        happinesssum = 0.0
-        # Start accumulators for average productivity.
-        productivitysum = 0.0
+        # Collect all turn stress scores.
+        StressValues = [Row["stressscore"] for Row in self.Records]
 
-        # Count how many mismatch notes occurred.
-        mismatchcount = 0
-        # Store arousal values for balance scoring.
-        arousalvalues = []
-        # Store absolute valence magnitudes for balance scoring.
-        absvalencevalues = []
-        # Store emotions so we can pick the dominant session emotion.
-        emotions = []
+        # Collect all turn happiness scores.
+        HappinessValues = [Row["happinessscore"] for Row in self.Records]
 
-        # Loop through every turn record collected so far.
-        for row in self.records:
-            stresssum += row["stresssignal"]
-            happinesssum += row["happinesssignal"]
-            productivitysum += row["productivitysignal"]
+        # Collect all turn productivity scores.
+        ProductivityValues = [Row["productivityscore"] for Row in self.Records]
 
-            if row["mismatchnote"] != "none":
-                mismatchcount += 1
+        # Collect all dominant emotion labels.
+        EmotionValues = [Row["dominantemotion"] for Row in self.Records]
 
-            arousalvalues.append(row["arousal"])
-            absvalencevalues.append(abs(row["valence"]))
-            emotions.append(row["dominantemotion"])
+        # Count how many turns produced a mismatch note.
+        MismatchCount = sum(1 for Row in self.Records if Row["mismatchnote"] != "none")
 
-        # Convert average 0..1 stress signal into a 0..10 score.
-        stress = (stresssum / len(self.records)) * 10.0
-        # Convert average 0..1 happiness signal into a 0..10 score.
-        happiness = (happinesssum / len(self.records)) * 10.0
-        # Convert average 0..1 productivity signal into a 0..10 score.
-        productivity = (productivitysum / len(self.records)) * 10.0
+        # Average the stress values.
+        Stress = Average(StressValues)
 
-        # Average arousal over all turns.
-        avgarousal = sum(arousalvalues) / len(arousalvalues)
-        # Average emotional valence magnitude over all turns.
-        avgabsvalence = sum(absvalencevalues) / len(absvalencevalues)
+        # Average the happiness values.
+        Happiness = Average(HappinessValues)
 
-        # Limit mismatch penalty so it cannot dominate the emotional balance score.
-        mismatchpenalty = min(0.35, 0.10 * mismatchcount)
+        # Average the productivity values.
+        Productivity = Average(ProductivityValues)
 
-        emotionalbalance = Clamp01(
-            1.0 - (0.45 * avgabsvalence + 0.35 * avgarousal + mismatchpenalty)
-        ) * 10.0
+        # Calculate one overall day score where lower stress improves the result.
+        OverallDay = Clamp((Happiness + Productivity + (10.0 - Stress)) / 3.0)
 
-        overallday = Clamp01(
-            0.40 * (happiness / 10.0)
-            + 0.35 * (productivity / 10.0)
-            + 0.25 * ((10.0 - stress) / 10.0)
-        ) * 10.0
+        # Find the most common emotion label in the session.
+        DominantEmotion = Counter(EmotionValues).most_common(1)[0][0]
 
-        # Pick the most frequent dominant emotion across all turns.
-        dominantemotion = Counter(emotions).most_common(1)[0][0]
-
+        # Return the final session score dictionary.
         return {
-            "stress": round(stress, 2),
-            "happiness": round(happiness, 2),
-            "productivity": round(productivity, 2),
-            "emotionalbalance": round(emotionalbalance, 2),
-            "overallday": round(overallday, 2),
-            "dominantemotion": dominantemotion,
-            "mismatchcount": mismatchcount,
+            "stress": round(Stress, 2),
+            "happiness": round(Happiness, 2),
+            "productivity": round(Productivity, 2),
+            "overallday": round(OverallDay, 2),
+            "dominantemotion": DominantEmotion,
+            "mismatchcount": MismatchCount,
+            "turncount": len(self.Records),
         }
-
-
-# Russell scorer uses a dimensional emotion space:
-# valence and arousal.
-class RussellScorer(BaseScorer):
-    """
-    Scoring backend based on Russell's circumplex model.
-
-    What Russell gives us:
-    - Valence: negative to positive feeling direction.
-    - Arousal: calm to activated feeling energy.
-
-    Why useful:
-    - Stress and emotional balance are easier to estimate from valence/arousal than labels alone.
-    """
-
-    def __init__(self):
-        """
-        Initialize Russell scoring and emotion-to-valence/arousal mapping.
-        """
-
-        # Initialize shared `records` list from BaseScorer.
-        super().__init__()
-
-        # Map each emotion label into valence and arousal.
-        self.emotionmap = {
-            "sad": (-0.80, 0.30),
-            "disgust": (-0.70, 0.60),
-            "anger": (-0.90, 0.85),
-            "contempt": (-0.60, 0.50),
-            "fear": (-0.90, 0.90),
-            "happy": (0.90, 0.65),
-            "surprise": (0.10, 0.85),
-            "neutral": (0.00, 0.20),
-        }
-
-    def Addturn(
-        self,
-        questionkey,
-        questiontext,
-        answertext,
-        emotionsummary,
-        askedtext=None,
-        inputmodality="text",
-    ):
-        """
-        Add one answer turn and compute Russell-style scores.
-
-        Why:
-        - Each user answer needs one turn record containing text, emotion, and score signals.
-
-        How:
-        - Read the emotion summary.
-        - Score the answer text.
-        - Blend text valence and facial valence based on signal quality.
-        - Compute stress, happiness, productivity, and mismatch.
-        """
-
-        # Read dominant emotion from the emotion summary.
-        dominantemotion = emotionsummary["dominantemotion"]
-        confidence = float(emotionsummary["avgconfidence"])
-        samplecount = int(emotionsummary.get("samplecount", 0))
-        durationsec = float(emotionsummary.get("durationsec", 0.0))
-        nosignal = bool(emotionsummary.get("nosignal", False))
-        labeldistribution = dict(emotionsummary.get("labeldistribution", {}))
-
-        # Convert emotion label into Russell valence/arousal values.
-        emotionvalence, emotionarousal = self.emotionmap.get(
-            dominantemotion, (0.0, 0.2)
-        )
-
-        # Tokenize answer text for simple word-based scoring.
-        tokens = Tokenize(answertext)
-        textvalence = Signedwordscore(tokens, POSITIVEWORDS, NEGATIVEWORDS)
-        textproductivity = Productivitytextscore(tokens)
-
-        # Start signal quality at zero and raise it if the face signal is usable.
-        signalquality = 0.0
-        if not nosignal:
-            signalquality = Clamp01(
-                0.55 * confidence + 0.45 * min(samplecount / 12.0, 1.0)
-            )
-
-        # Decide how much facial emotion should influence blended valence.
-        emotionweight = 0.15 if nosignal else (0.25 + 0.55 * signalquality)
-        emotionweight = Clamp01(emotionweight)
-
-        # Blend text valence and facial emotion valence.
-        valence = (1.0 - emotionweight) * textvalence + emotionweight * emotionvalence
-        arousal = emotionarousal if not nosignal else 0.20
-
-        negativehint = max(0.0, -textvalence)
-        positivehint = max(0.0, textvalence)
-        productivityhint = max(0.0, textproductivity)
-
-        stresssignal = Clamp01(
-            0.45 * max(0.0, -valence)
-            + 0.25 * arousal
-            + 0.30 * negativehint
-        )
-
-        happinesssignal = Clamp01(
-            0.55 * max(0.0, valence)
-            + 0.25 * positivehint
-            + 0.20 * (1.0 - negativehint)
-        )
-
-        productivitysignal = Clamp01(
-            0.55 * (0.5 + 0.5 * textproductivity)
-            + 0.20 * productivityhint
-            + 0.15 * max(0.0, valence)
-            + 0.10 * (1.0 - negativehint)
-        )
-
-        emotionintensity = Clamp01(
-            0.5 * abs(emotionvalence) + 0.5 * arousal
-        ) * (1.0 if nosignal else max(0.6, confidence))
-
-        mismatchnote = self.Buildmismatch(
-            textvalence, emotionvalence, confidence, nosignal
-        )
-
-        # Build a standard turn record for the rest of the app.
-        record = self.Buildrecord(
-            "russell",
-            questionkey,
-            questiontext,
-            askedtext,
-            inputmodality,
-            answertext,
-            dominantemotion,
-            confidence,
-            samplecount,
-            durationsec,
-            labeldistribution,
-            nosignal,
-            textvalence,
-            emotionvalence,
-            valence,
-            arousal,
-            emotionintensity,
-            stresssignal,
-            happinesssignal,
-            productivitysignal,
-            mismatchnote,
-        )
-
-        # Store this turn so final scores can aggregate it later.
-        self.records.append(record)
-        # Return this turn record to the main app.
-        return record
-
-    def Currentscores(self):
-        """Return current aggregate scores for all records collected so far."""
-
-        return self.Buildfinalscores()
-
-
-# Ekman scorer uses discrete basic emotions more directly.
-class EkmanScorer(BaseScorer):
-    """
-    Scoring backend based on Ekman's discrete basic emotions.
-
-    What Ekman mode does:
-    - Treats emotion labels as categories.
-    - Uses a profile for each emotion label.
-    - Still outputs valence/arousal-like fields so the rest of the app stays compatible.
-    """
-
-    def __init__(self):
-        """
-        Initialize Ekman scoring and emotion category profiles.
-        """
-
-        # Initialize shared `records` list from BaseScorer.
-        super().__init__()
-
-        # These mappings represent categorical emotion theory.
-        # We still store valence/arousal-style fields so the rest of the app stays uniform.
-        self.profilemap = {
-            "sad": {"stress": 0.65, "happy": 0.10, "productivity": 0.30, "valence": -0.75, "arousal": 0.30},
-            "disgust": {"stress": 0.70, "happy": 0.05, "productivity": 0.25, "valence": -0.70, "arousal": 0.60},
-            "anger": {"stress": 0.90, "happy": 0.05, "productivity": 0.35, "valence": -0.90, "arousal": 0.85},
-            "contempt": {"stress": 0.65, "happy": 0.05, "productivity": 0.30, "valence": -0.60, "arousal": 0.50},
-            "fear": {"stress": 0.95, "happy": 0.05, "productivity": 0.20, "valence": -0.90, "arousal": 0.90},
-            "happy": {"stress": 0.05, "happy": 0.95, "productivity": 0.75, "valence": 0.90, "arousal": 0.65},
-            "surprise": {"stress": 0.35, "happy": 0.45, "productivity": 0.45, "valence": 0.10, "arousal": 0.85},
-            "neutral": {"stress": 0.20, "happy": 0.35, "productivity": 0.50, "valence": 0.00, "arousal": 0.20},
-        }
-
-    def Addturn(
-        self,
-        questionkey,
-        questiontext,
-        answertext,
-        emotionsummary,
-        askedtext=None,
-        inputmodality="text",
-    ):
-        """
-        Add one answer turn and compute Ekman-style scores.
-
-        Why:
-        - This lets the project compare dimensional scoring against category scoring.
-
-        How:
-        - Use the detected emotion's fixed profile.
-        - Mix profile values with simple text sentiment/productivity hints.
-        - Build the same record shape used by Russell mode.
-        """
-
-        # Read dominant emotion from the emotion summary.
-        dominantemotion = emotionsummary["dominantemotion"]
-        confidence = float(emotionsummary["avgconfidence"])
-        samplecount = int(emotionsummary.get("samplecount", 0))
-        durationsec = float(emotionsummary.get("durationsec", 0.0))
-        nosignal = bool(emotionsummary.get("nosignal", False))
-        labeldistribution = dict(emotionsummary.get("labeldistribution", {}))
-
-        # Look up the category profile for the detected emotion.
-        profile = self.profilemap.get(
-            dominantemotion,
-            {"stress": 0.2, "happy": 0.3, "productivity": 0.5, "valence": 0.0, "arousal": 0.2},
-        )
-
-        # Tokenize answer text for word-level hints.
-        tokens = Tokenize(answertext)
-        textvalence = Signedwordscore(tokens, POSITIVEWORDS, NEGATIVEWORDS)
-        textproductivity = Productivitytextscore(tokens)
-
-        emotionvalence = profile["valence"]
-        emotionarousal = profile["arousal"]
-
-        valence = 0.55 * emotionvalence + 0.45 * textvalence
-        arousal = emotionarousal if not nosignal else 0.20
-
-        baseproductivity = profile["productivity"]
-        textproductivityscaled = 0.5 + 0.5 * textproductivity
-
-        stresssignal = Clamp01(
-            0.65 * profile["stress"] + 0.20 * max(0.0, -textvalence) + 0.15 * arousal
-        )
-
-        happinesssignal = Clamp01(
-            0.65 * profile["happy"] + 0.25 * max(0.0, textvalence) + 0.10 * (1.0 - max(0.0, -textvalence))
-        )
-
-        productivitysignal = Clamp01(
-            0.55 * baseproductivity + 0.35 * textproductivityscaled + 0.10 * max(0.0, textvalence)
-        )
-
-        emotionintensity = Clamp01(
-            0.5 * abs(emotionvalence) + 0.5 * arousal
-        ) * (1.0 if nosignal else max(0.6, confidence))
-
-        mismatchnote = self.Buildmismatch(
-            textvalence, emotionvalence, confidence, nosignal
-        )
-
-        # Build a standard turn record.
-        record = self.Buildrecord(
-            "ekman",
-            questionkey,
-            questiontext,
-            askedtext,
-            inputmodality,
-            answertext,
-            dominantemotion,
-            confidence,
-            samplecount,
-            durationsec,
-            labeldistribution,
-            nosignal,
-            textvalence,
-            emotionvalence,
-            valence,
-            arousal,
-            emotionintensity,
-            stresssignal,
-            happinesssignal,
-            productivitysignal,
-            mismatchnote,
-        )
-
-        # Save the record for final aggregation.
-        self.records.append(record)
-        # Return the record to the main app.
-        return record
-
-    def Currentscores(self):
-        """Return current aggregate scores for all records collected so far."""
-
-        return self.Buildfinalscores()
-
-
-# Wrapper class that picks Russell or Ekman based on env.
-class JournalScorer:
-    """
-    Wrapper that selects the active scoring backend.
-
-    Why:
-    - The main app should not need to know whether Russell or Ekman scoring is active.
-    - Switching scoring modes should only require changing `config.yml`.
-    """
-
-    def __init__(self):
-        """
-        Read scoring mode from config and create the selected backend.
-        """
-
-        # Create Config so we can read `scoring.mode`.
-        config = Config()
-        # Read scoring mode and normalize to lowercase.
-        self.scoremode = str(config.Get("scoring.mode", "russell")).lower()
-
-        # If config says `ekman`, use the Ekman scorer.
-        if self.scoremode == "ekman":
-            self.backend = EkmanScorer()
-        # Otherwise default safely to Russell scoring.
-        else:
-            self.scoremode = "russell"
-            self.backend = RussellScorer()
-
-    def Scoremode(self):
-        """Return the active scoring mode name."""
-
-        return self.scoremode
-
-    def Addturn(
-        self,
-        questionkey,
-        questiontext,
-        answertext,
-        emotionsummary,
-        askedtext=None,
-        inputmodality="text",
-    ):
-        """
-        Add a turn using whichever backend is currently selected.
-
-        Why:
-        - `JournalAssistBot.py` can call the same method regardless of scoring mode.
-        """
-
-        # Forward all values to the selected scoring backend.
-        return self.backend.Addturn(
-            questionkey=questionkey,
-            questiontext=questiontext,
-            answertext=answertext,
-            emotionsummary=emotionsummary,
-            askedtext=askedtext,
-            inputmodality=inputmodality,
-        )
-
-    def Currentscores(self):
-        """Return aggregate scores from the selected backend."""
-
-        return self.backend.Currentscores()

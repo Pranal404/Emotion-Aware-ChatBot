@@ -1,618 +1,603 @@
-# Import os for environment variables and file cleanup.
+"""
+Local voice input and local voice output layer.
+
+What this file does:
+1. It records audio from the microphone using `sounddevice`.
+2. It saves that short recording as a temporary `.wav` file.
+3. It transcribes the `.wav` file locally using `faster-whisper`.
+4. It converts assistant text into speech locally using `Kokoro`.
+5. It plays the generated speech through the computer speakers using `sounddevice`.
+6. It deletes temporary recording files after transcription.
+
+Why this file exists:
+- Voice is a core part of the journaling assistant.
+- `JournalAssistBot.py` should not contain microphone, transcription, or playback details.
+- Keeping voice logic in one file makes the main pipeline easier to understand.
+
+Why this version is simplified:
+- It only supports local voice.
+- It does not use OpenRouter for speech-to-text.
+- It does not use OpenRouter for text-to-speech.
+- The only speech-to-text engine is `faster-whisper`.
+- The only text-to-speech engine is `Kokoro`.
+
+How this file connects to the full app:
+1. `JournalAssistBot.py` creates `Voice = VoiceEngine(...)`.
+2. When the user should answer by voice, `JournalAssistBot.py` calls `Voice.Listen()`.
+3. `Listen()` records the microphone and returns transcribed text.
+4. When the assistant should speak, `JournalAssistBot.py` calls `Voice.Speak(Text)`.
+5. `Speak(Text)` generates local speech and plays it.
+
+Important Python syntax used here:
+- `class VoiceEngine:` defines a reusable object type.
+- `def Name(...):` defines a function or method.
+- `self.Value` stores data inside the current object.
+- `try ... except ...` catches errors so the app can continue.
+- `try ... finally ...` guarantees cleanup code runs even if transcription fails.
+- `return Value` sends a result back to the caller.
+"""
+
+# Import `os` so temporary audio files can be deleted after use.
 import os
-# Import json because OpenRouter audio streaming sends JSON chunks.
-import json
-# Import base64 because audio is exchanged as base64 data in API calls.
-import base64
-# Import tempfile so we can safely create temporary wav files.
+
+# Import `tempfile` so Python can create safe temporary `.wav` files.
 import tempfile
-# Import requests for OpenRouter HTTP calls.
-import requests
-# Import sounddevice for microphone recording and speaker playback.
-import sounddevice as sd
-# Import soundfile for reading and writing wav files.
-import soundfile as sf
-from config import Config
+
+# Import `numpy` because Kokoro audio and playback audio are handled as numeric arrays.
 import numpy as np
 
+# Import `sounddevice` because it records from the microphone and plays through speakers.
+import sounddevice as sd
 
-# This is local option build on Koroko and faster-wishper
-# This class handles local open-source voice:
-# - faster-whisper for speech-to-text
-# - Kokoro for text-to-speech
-class LocalVoice:
-    # Python requires __init__ for construction.
-    def __init__(self, inputenabled=True, outputenabled=False):
-        config = Config()
+# Import `soundfile` because it writes microphone audio into `.wav` files for Whisper.
+import soundfile as sf
 
-        # Store whether microphone input is enabled.
-        self.inputenabled = inputenabled
-
-        # Store whether spoken output is enabled.
-        self.outputenabled = outputenabled
-
-        # Read recording length from env or use default.
-        self.seconds = float(config.Get("voice.recordseconds", 8))
-
-        # Read sample rate from env or use default.
-        self.samplerate = int(config.Get("voice.samplerate", 16000))
-
-        # Read Whisper model name from env or use default.
-        self.sttmodelname = config.Get("voice.local.sttmodel", "base.en")
-
-        # Read Whisper device from env or use cpu.
-        self.sttdevice = config.Get("voice.local.sttdevice", "cpu")
-
-        # Read Whisper compute type from env or use int8.
-        self.sttcompute = config.Get("voice.local.sttcompute", "int8")
-
-        # Read Kokoro language code from env or use English.
-        self.kokorolang = config.Get("voice.local.kokorolang", "a")
-
-        # Read Kokoro voice name from env or use a stable default.
-        self.kokorovoice = config.Get("voice.local.kokorovoice", "af_heart")
-
-        # Delay-load the Whisper model until first use.
-        self.sttmodel = None
-
-        # Delay-load the Kokoro pipeline until first use.
-        self.ttspipeline = None
-
-        self.outputsamplerate = int(config.Get("voice.outputsamplerate", 48000))
+# Import the project config helper so voice settings can live in `config.yml`.
+from config import Config
 
 
-    # Load the faster-whisper model once and reuse it.
-    def Loadstt(self):
-        # If already loaded, do nothing.
-        if self.sttmodel is not None:
+# Define the voice engine class used by the main journaling app.
+class VoiceEngine:
+    """
+    Local voice engine for one journal session.
+
+    What this class stores:
+    - Whether voice input is enabled.
+    - Whether voice output is enabled.
+    - Microphone recording settings.
+    - Faster-Whisper model settings.
+    - Kokoro voice settings.
+    - Lazy-loaded model objects.
+
+    Why lazy loading is used:
+    - Whisper and Kokoro can take time to load.
+    - The app should not load them unless voice is actually used.
+    """
+
+    # `__init__` is the constructor; Python calls it automatically when `VoiceEngine(...)` is created.
+    def __init__(self, InputEnabled=True, OutputEnabled=False):
+        """
+        Create the local voice engine and read settings.
+
+        Parameters:
+        - `InputEnabled`: whether microphone input should be allowed.
+        - `OutputEnabled`: whether assistant replies should be spoken aloud.
+
+        Step-by-step:
+        1. Read voice settings from `config.yml`.
+        2. Store microphone and playback settings.
+        3. Store Whisper settings.
+        4. Store Kokoro settings.
+        5. Set model objects to `None` so they can load later on first use.
+        """
+
+        # Create a config reader object.
+        ConfigObject = Config()
+
+        # Store whether `Listen()` should actually use the microphone.
+        self.InputEnabled = InputEnabled
+
+        # Store whether `Speak(Text)` should actually produce audio.
+        self.OutputEnabled = OutputEnabled
+
+        # Store the fixed backend name because this simplified file is local-only.
+        self.BackEnd = "local"
+
+        # Read how many seconds to record for each voice answer.
+        self.RecordSeconds = float(ConfigObject.Get("voice.recordseconds", 8))
+
+        # Read the microphone recording sample rate.
+        self.SampleRate = int(ConfigObject.Get("voice.samplerate", 48000))
+
+        # Read the speaker playback sample rate.
+        self.PlaybackRate = int(ConfigObject.Get("voice.playbackrate", 48000))
+
+        # Read the local Faster-Whisper model name.
+        self.SttModelName = ConfigObject.Get("voice.local.sttmodel", "base.en")
+
+        # Read whether Faster-Whisper should run on CPU or CUDA.
+        self.SttDevice = ConfigObject.Get("voice.local.sttdevice", "cpu")
+
+        # Read the Faster-Whisper compute type.
+        self.SttCompute = ConfigObject.Get("voice.local.sttcompute", "int8")
+
+        # Read the Kokoro language code.
+        self.TtsLanguage = ConfigObject.Get("voice.local.kokorolang", "a")
+
+        # Read the Kokoro voice name.
+        self.TtsVoice = ConfigObject.Get("voice.local.kokorovoice", "af_heart")
+
+        # Store the native sample rate commonly produced by Kokoro.
+        self.TtsNativeRate = 24000
+
+        # Start with no loaded Faster-Whisper model.
+        self.SttModel = None
+
+        # Start with no loaded Kokoro pipeline.
+        self.TtsPipeline = None
+
+    # Define a public method that tells the rest of the app which voice backend is active.
+    def BackendName(self):
+        """
+        Return the active voice backend name.
+
+        Why this exists:
+        - `JournalAssistBot.py` stores this value in export metadata.
+        - Since this file is local-only, the answer is always `"local"`.
+        """
+
+        # Return the fixed backend name.
+        return self.BackEnd
+
+    # Define a method that asks the operating system for the microphone's preferred sample rate.
+    def GetDefaultInputRate(self):
+        """
+        Return the default sample rate of the active input device.
+
+        Why this exists:
+        - Some Linux microphones reject 16000 Hz directly.
+        - The device usually accepts its own default rate, commonly 48000 Hz.
+        - Faster-Whisper can transcribe a 48000 Hz `.wav` file, so direct 16000 Hz recording is not required.
+        """
+
+        # Use `try ... except` because audio-device queries can fail on some systems.
+        try:
+
+            # Ask `sounddevice` for the current default input device information.
+            DeviceInfo = sd.query_devices(kind="input")
+
+            # Read the device's preferred sample rate and convert it into an integer.
+            DefaultRate = int(DeviceInfo["default_samplerate"])
+
+            # Return the detected default input rate.
+            return DefaultRate
+
+        # Catch device-query errors.
+        except Exception as Error:
+
+            # Print the problem so audio setup issues are visible.
+            print(f"Could not read default microphone sample rate: {Error}")
+
+            # Fall back to the configured sample rate.
+            return self.SampleRate
+
+    # Define a method that loads Faster-Whisper only when needed.
+    def LoadSttModel(self):
+        """
+        Load the local speech-to-text model.
+
+        Return value:
+        - `True` if the model is available.
+        - `False` if the model failed to load.
+        """
+
+        # If the model was already loaded earlier, return success immediately.
+        if self.SttModel is not None:
             return True
 
-        # Use try so the app does not crash if the model fails to load.
+        # Use `try ... except` so a missing package or model problem does not crash the app.
         try:
-            # Import WhisperModel only when needed.
+
+            # Import Faster-Whisper here so startup stays lighter when voice is not used.
             from faster_whisper import WhisperModel
 
-            # Print a one-time message so the user knows why first use is slower.
+            # Tell the user why the app may pause for a moment.
             print("Loading local speech-to-text model...")
 
-            # Create the Whisper model.
-            self.sttmodel = WhisperModel(
-                self.sttmodelname,
-                device=self.sttdevice,
-                compute_type=self.sttcompute,
+            # Create the Whisper model object with the configured model name, device, and compute type.
+            self.SttModel = WhisperModel(
+                self.SttModelName,
+                device=self.SttDevice,
+                compute_type=self.SttCompute,
             )
 
             # Return success.
             return True
 
-        # If anything fails, print and report failure.
-        except Exception as exc:
-            print(f"Local STT unavailable: {exc}")
+        # Catch any model loading error.
+        except Exception as Error:
+
+            # Print the exact error so setup problems are easier to diagnose.
+            print(f"Local speech-to-text unavailable: {Error}")
+
+            # Return failure.
             return False
 
-    # Load the Kokoro TTS pipeline once and reuse it.
-    def Loadtts(self):
-        # If already loaded, do nothing.
-        if self.ttspipeline is not None:
+    # Define a method that loads Kokoro only when needed.
+    def LoadTtsModel(self):
+        """
+        Load the local text-to-speech model.
+
+        Return value:
+        - `True` if Kokoro is available.
+        - `False` if Kokoro failed to load.
+        """
+
+        # If the pipeline was already loaded earlier, return success immediately.
+        if self.TtsPipeline is not None:
             return True
 
-        # Use try so the app keeps running even if TTS is unavailable.
+        # Use `try ... except` so voice-output setup problems do not crash the full app.
         try:
-            # Import KPipeline only when needed.
+
+            # Import Kokoro here so startup stays lighter when voice output is disabled.
             from kokoro import KPipeline
 
-            # Print a one-time load message.
+            # Tell the user why the app may pause for a moment.
             print("Loading local text-to-speech model...")
 
-            # Create the Kokoro pipeline.
-            self.ttspipeline = KPipeline(lang_code=self.kokorolang)
+            # Create the Kokoro pipeline using the configured language code.
+            self.TtsPipeline = KPipeline(lang_code=self.TtsLanguage)
 
             # Return success.
             return True
 
-        # If anything fails, print and report failure.
-        except Exception as exc:
-            print(f"Local TTS unavailable: {exc}")
+        # Catch any Kokoro loading error.
+        except Exception as Error:
+
+            # Print the exact error so package or model issues are visible.
+            print(f"Local text-to-speech unavailable: {Error}")
+
+            # Return failure.
             return False
 
-    # Record a short wav file from the default microphone.
-    def Recordfile(self):
-        # Use try so recording errors become a clean fallback.
+    # Define a method that records microphone audio at one specific sample rate.
+    def RecordAtRate(self, SampleRate):
+        """
+        Record one microphone clip at a specific sample rate.
+
+        Parameters:
+        - `SampleRate`: the sample rate to request from the microphone.
+
+        Return value:
+        - Path to the temporary `.wav` file.
+
+        Important:
+        - This function does not catch errors.
+        - `RecordFile(...)` catches errors so it can try another sample rate.
+        """
+
+        # Calculate how many audio samples are needed for the requested duration.
+        SampleCount = int(self.RecordSeconds * SampleRate)
+
+        # Record mono audio from the default microphone as 32-bit floating point samples.
+        Audio = sd.rec(
+            SampleCount,
+            samplerate=SampleRate,
+            channels=1,
+            dtype="float32",
+        )
+
+        # Wait until the recording is complete.
+        sd.wait()
+
+        # Create a temporary file name ending in `.wav`.
+        TempFile = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+
+        # Store the path before closing the file handle.
+        TempPath = TempFile.name
+
+        # Close the temporary file handle so `soundfile` can write to that path.
+        TempFile.close()
+
+        # Write the recorded audio to disk as a wave file at the actual recorded sample rate.
+        sf.write(TempPath, Audio, SampleRate)
+
+        # Return the path so Whisper can transcribe it.
+        return TempPath
+
+    # Define a method that records microphone audio into a temporary file.
+    def RecordFile(self):
+        """
+        Record one microphone clip and save it as a temporary `.wav` file.
+
+        Return value:
+        - Path to the temporary `.wav` file if recording worked.
+        - Empty string if recording failed.
+        """
+
+        # Tell the user when recording starts.
+        print(f"Recording for {self.RecordSeconds:.0f} seconds. Speak now...")
+
+        # Build a list of sample rates to try.
+        CandidateRates = [
+            self.SampleRate,
+            self.GetDefaultInputRate(),
+            48000,
+            44100,
+        ]
+
+        # Start an empty list for cleaned sample rates.
+        CleanRates = []
+
+        # Loop through candidate rates and remove duplicates while preserving order.
+        for Rate in CandidateRates:
+
+            # Skip empty or invalid rates.
+            if not Rate:
+                continue
+
+            # Convert the rate into an integer.
+            Rate = int(Rate)
+
+            # Add the rate only if it was not already added.
+            if Rate not in CleanRates:
+                CleanRates.append(Rate)
+
+        # Store the last error so we can print it if all rates fail.
+        LastError = None
+
+        # Try each sample rate until one works.
+        for Rate in CleanRates:
+
+            # Use `try ... except` so a rejected sample rate does not stop the fallback attempts.
+            try:
+
+                # Tell the user which sample rate is being requested.
+                print(f"Trying microphone sample rate: {Rate} Hz")
+
+                # Try recording at this sample rate.
+                return self.RecordAtRate(Rate)
+
+            # Catch recording or file-writing errors for this one rate.
+            except Exception as Error:
+
+                # Store the error for the final failure message.
+                LastError = Error
+
+                # Print the failed rate so the user knows what happened.
+                print(f"Microphone recording failed at {Rate} Hz: {Error}")
+
+        # If every candidate failed, print the final error.
+        print(f"Microphone recording failed: {LastError}")
+
+        # Return empty text so the main app can fall back to typed input.
+        return ""
+
+    # Define a method that converts any audio-like object into a simple NumPy array.
+    def NormalizeAudio(self, Audio):
+        """
+        Convert generated audio into a clean `float32` NumPy array.
+
+        Why this exists:
+        - Kokoro may return audio as a NumPy array or a PyTorch tensor.
+        - `sounddevice.play(...)` works well with NumPy arrays.
+        """
+
+        # If the object is a PyTorch tensor, detach it from gradients and move it to CPU memory.
+        if hasattr(Audio, "detach"):
+            Audio = Audio.detach().cpu().numpy()
+
+        # Convert the audio into a NumPy float32 array.
+        AudioArray = np.asarray(Audio, dtype="float32")
+
+        # Remove unnecessary dimensions so playback receives a simple one-dimensional signal when possible.
+        AudioArray = np.squeeze(AudioArray)
+
+        # Return the normalized audio array.
+        return AudioArray
+
+    # Define a method that changes audio sample rate using simple linear interpolation.
+    def ResampleAudio(self, Audio, SourceRate, TargetRate):
+        """
+        Resample audio from one sample rate to another.
+
+        Why this exists:
+        - Kokoro commonly produces 24000 Hz audio.
+        - Some Linux audio devices reject 24000 Hz playback.
+        - Playing at 48000 Hz is usually more compatible.
+        """
+
+        # If source and target rates are already equal, return the audio unchanged.
+        if SourceRate == TargetRate:
+            return Audio
+
+        # If the audio is empty, return it unchanged.
+        if len(Audio) == 0:
+            return Audio
+
+        # Calculate the target number of samples.
+        TargetLength = int(len(Audio) * TargetRate / SourceRate)
+
+        # Create evenly spaced source positions.
+        SourcePositions = np.linspace(0, len(Audio) - 1, num=len(Audio))
+
+        # Create evenly spaced target positions.
+        TargetPositions = np.linspace(0, len(Audio) - 1, num=TargetLength)
+
+        # Interpolate the source waveform onto the target positions.
+        Resampled = np.interp(TargetPositions, SourcePositions, Audio)
+
+        # Return the resampled audio as float32 for playback.
+        return Resampled.astype("float32")
+
+    # Define a method that plays generated audio.
+    def PlayAudio(self, Audio, SourceRate):
+        """
+        Play one generated audio array through the speakers.
+
+        Parameters:
+        - `Audio`: waveform samples.
+        - `SourceRate`: sample rate of those samples.
+        """
+
+        # Use `try ... except` so speaker errors do not crash the journaling session.
         try:
-            # Tell the user recording has started.
-            print(f"Recording for {self.seconds:.0f} seconds. Speak now...")
 
-            # Record mono float32 audio from the microphone.
-            audio = sd.rec(
-                int(self.seconds * self.samplerate),
-                samplerate=self.samplerate,
-                channels=1,
-                dtype="float32",
-            )
+            # Convert tensor/list/audio-like input into a clean NumPy array.
+            Audio = self.NormalizeAudio(Audio)
 
-            # Wait until recording finishes.
+            # Resample to the configured playback rate for better Linux compatibility.
+            Audio = self.ResampleAudio(Audio, SourceRate, self.PlaybackRate)
+
+            # Play the audio through the default output device.
+            sd.play(Audio, self.PlaybackRate)
+
+            # Wait until playback finishes before returning.
             sd.wait()
 
-            # Create a temporary wav file path.
-            temp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+        # Catch playback errors such as invalid sample rate or missing output device.
+        except Exception as Error:
 
-            # Close the file handle so soundfile can write to it.
-            temp.close()
+            # Print the error but allow the rest of the app to continue.
+            print(f"Speech playback failed: {Error}")
 
-            # Save the recording to disk.
-            sf.write(temp.name, audio, self.samplerate)
+    # Define a method that transcribes one recorded wave file.
+    def TranscribeFile(self, AudioPath):
+        """
+        Transcribe one `.wav` recording using local Faster-Whisper.
 
-            # Return the saved file path.
-            return temp.name
+        Parameters:
+        - `AudioPath`: path to the temporary wave recording.
 
-        # If recording fails, print and return an empty path.
-        except Exception as exc:
-            print(f"Microphone recording failed: {exc}")
+        Return value:
+        - Transcript text if transcription worked.
+        - Empty string if transcription failed.
+        """
+
+        # Make sure the Whisper model is loaded before transcribing.
+        if not self.LoadSttModel():
             return ""
 
-    # Transcribe a wav file into text using faster-whisper.
-    def Transcribefile(self, audiopath):
-        # Make sure the STT model is loaded.
-        if not self.Loadstt():
-            return ""
-
-        # Use try so transcription failure becomes a clean fallback.
+        # Use `try ... except` so transcription failure becomes typed-input fallback.
         try:
-            # Run transcription with simple VAD filtering.
-            segments, info = self.sttmodel.transcribe(
-                audiopath,
+
+            # Ask Faster-Whisper to transcribe the file.
+            Segments, Info = self.SttModel.transcribe(
+                AudioPath,
                 beam_size=5,
                 vad_filter=True,
             )
 
-            # Collect text from all segments.
-            textparts = []
+            # Start an empty list to collect text segments.
+            Parts = []
 
-            # Loop through the segments in order.
-            for segment in segments:
-                textparts.append(segment.text)
+            # Loop through each segment produced by Faster-Whisper.
+            for Segment in Segments:
 
-            # Return a single merged string.
-            return " ".join(textparts).strip()
+                # Add the segment text to the list.
+                Parts.append(Segment.text)
 
-        # If transcription fails, print and return empty text.
-        except Exception as exc:
-            print(f"Local transcription failed: {exc}")
-            return ""
-
-    # Listen from the microphone and return transcript text.
-    def Listen(self):
-        # If voice input is disabled, return empty text.
-        if not self.inputenabled:
-            return ""
-
-        # Record microphone input into a temporary wav file.
-        audiopath = self.Recordfile()
-
-        # If recording failed, stop here.
-        if not audiopath:
-            return ""
-
-        # Use try/finally so the temp file is removed afterward.
-        try:
-            # Transcribe the saved wav file.
-            text = self.Transcribefile(audiopath)
-
-            # If transcription succeeded, show it to the user.
-            if text:
-                print(f"You (voice): {text}")
+            # Join all segment text into one final answer string.
+            Text = " ".join(Parts).strip()
 
             # Return the transcript.
-            return text
+            return Text
 
-        # Always remove the temp file after use.
-        finally:
-            try:
-                os.remove(audiopath)
-            except Exception:
-                pass
-    
-    def Resampleaudio(self, audio, sourcerate, targetrate):
-        audio = np.asarray(audio, dtype="float32")
+        # Catch transcription errors.
+        except Exception as Error:
 
-        if sourcerate == targetrate:
-            return audio
+            # Print the exact error for debugging.
+            print(f"Local transcription failed: {Error}")
 
-        oldlength = audio.shape[0]
-        newlength = int(round(oldlength * targetrate / sourcerate))
-
-        oldpoints = np.linspace(0, oldlength - 1, oldlength)
-        newpoints = np.linspace(0, oldlength - 1, newlength)
-
-        if audio.ndim == 1:
-            return np.interp(newpoints, oldpoints, audio).astype("float32")
-
-        channels = []
-        for channel in range(audio.shape[1]):
-            channels.append(np.interp(newpoints, oldpoints, audio[:, channel]))
-
-        return np.stack(channels, axis=1).astype("float32")
-
-    # Speak assistant text using Kokoro.
-    def Speak(self, text):
-        # If spoken output is disabled, do nothing.
-        if not self.outputenabled:
-            return
-
-        # If text is empty, do nothing.
-        if not text:
-            return
-
-        # Make sure the TTS model is loaded.
-        if not self.Loadtts():
-            return
-
-        # Use try so speech failure does not crash the app.
-        try:
-            # Create a Kokoro generator for the given text.
-            generator = self.ttspipeline(text, voice=self.kokorovoice)
-
-            # Loop through all returned chunks.
-            for item in generator:
-                # Kokoro returns a tuple; the last item is the audio array.
-                audio = item[-1]
-
-                # If the audio is a tensor, convert it to a NumPy array.
-                if hasattr(audio, "detach"):
-                    audio = audio.detach().cpu().numpy()
-
-                # Play the audio at Kokoro's sample rate.
-                playaudio = self.Resampleaudio(audio, 24000, self.outputsamplerate)
-                sd.play(playaudio, self.outputsamplerate)
-
-                # Wait until playback finishes.
-                sd.wait()
-
-        # If speaking fails, print and keep going.
-        except Exception as exc:
-            print(f"Local speech output failed: {exc}")
-
-
-# This is Alternative Option for a better voice command like Openni-Whisper via Openrouter
-# This class handles OpenRouter voice:
-# - local microphone recording
-# - OpenRouter transcription
-# - OpenRouter generated speech
-class OpenRouterVoice:
-    # Python requires __init__ for construction.
-    def __init__(self, inputenabled=True, outputenabled=False):
-        # Store whether microphone input is enabled.
-        self.inputenabled = inputenabled
-
-        # Store whether spoken output is enabled.
-        self.outputenabled = outputenabled
-
-        config = Config()
-
-        # Read the OpenRouter API key.
-        self.apikey = config.Secret("OPENROUTERAPIKEY") or config.Secret("OPENROUTER_API_KEY")
-
-        # Read the OpenRouter STT model.
-        self.sttmodel = config.Get("voice.openrouter.sttmodel", "openai/gpt-4o-mini-transcribe")
-
-        # Read the OpenRouter TTS model.
-        self.ttsmodel = config.Get("voice.openrouter.ttsmodel", "openai/gpt-4o-mini-tts")
-
-        # Read the voice name for speech output.      
-        self.ttsvoice = config.Get("voice.openrouter.ttsvoice", "alloy")
-
-        # Read the output audio format.
-        self.ttsformat = config.Get("voice.openrouter.ttsformat", "wav")
-
-        # Read microphone recording length.
-        self.seconds = float(config.Get("voice.recordseconds", 8))     
-
-        # Read microphone sample rate.
-        self.samplerate = int(config.Get("voice.samplerate", 16000))
-
-        self.outputsamplerate = int(config.Get("voice.outputsamplerate", 48000))
-
-        # Store the OpenRouter chat completions endpoint.
-        self.baseurl = "https://openrouter.ai/api/v1/chat/completions"
-
-    # Record a short wav file from the microphone.
-    def Recordfile(self):
-        # Use try so recording errors do not crash the app.
-        try:
-            # Tell the user recording has started.
-            print(f"Recording for {self.seconds:.0f} seconds. Speak now...")
-
-            # Record mono float32 audio from the microphone.
-            audio = sd.rec(
-                int(self.seconds * self.samplerate),
-                samplerate=self.samplerate,
-                channels=1,
-                dtype="float32",
-            )
-
-            # Wait until recording finishes.
-            sd.wait()
-
-            # Create a temporary wav file path.
-            temp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-
-            # Close the handle so soundfile can write to it.
-            temp.close()
-
-            # Save the recording.
-            sf.write(temp.name, audio, self.samplerate)
-
-            # Return the temp path.
-            return temp.name
-
-        # If recording fails, print and return empty path.
-        except Exception as exc:
-            print(f"Microphone recording failed: {exc}")
+            # Return empty text so the main app can fall back to typing.
             return ""
 
-    # Send a wav file to OpenRouter for transcription.
-    def Transcribefile(self, audiopath):
-        # If no API key exists, fail gracefully.
-        if not self.apikey:
-            print("OpenRouter API key not found for voice transcription.")
-            return ""
-
-        # Use try so API failure becomes a clean fallback.
-        try:
-            # Read and base64-encode the wav file.
-            with open(audiopath, "rb") as audiofile:
-                audiob64 = base64.b64encode(audiofile.read()).decode("utf-8")
-
-            # Build request headers.
-            headers = {
-                "Authorization": f"Bearer {self.apikey}",
-                "Content-Type": "application/json",
-            }
-
-            # Build the OpenRouter audio-input payload.
-            payload = {
-                "model": self.sttmodel,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": "Transcribe this audio exactly. Return only the transcript text.",
-                            },
-                            {
-                                "type": "input_audio",
-                                "input_audio": {
-                                    "data": audiob64,
-                                    "format": "wav",
-                                },
-                            },
-                        ],
-                    }
-                ],
-                "temperature": 0.0,
-            }
-
-            # Send the request.
-            response = requests.post(
-                self.baseurl,
-                headers=headers,
-                json=payload,
-                timeout=90,
-            )
-
-            # Raise an error for HTTP failures.
-            response.raise_for_status()
-
-            # Parse the JSON response.
-            data = response.json()
-
-            # Return the text result.
-            return data["choices"][0]["message"]["content"].strip()
-
-        # If anything fails, print and return empty text.
-        except Exception as exc:
-            print(f"OpenRouter transcription failed: {exc}")
-            return ""
-
-    # Listen from the microphone and return transcript text.
+    # Define the public method used by the main app to listen once.
     def Listen(self):
-        # If voice input is disabled, return empty text.
-        if not self.inputenabled:
+        """
+        Record one answer and return transcribed text.
+
+        Return value:
+        - User speech converted to text.
+        - Empty string if voice input is disabled or failed.
+        """
+
+        # If the app is not in voice or hybrid mode, do nothing.
+        if not self.InputEnabled:
             return ""
 
-        # Record audio to a temp wav file.
-        audiopath = self.Recordfile()
+        # Record the microphone into a temporary wave file.
+        AudioPath = self.RecordFile()
 
-        # If recording failed, stop here.
-        if not audiopath:
+        # If recording failed, return empty text.
+        if not AudioPath:
             return ""
 
-        # Use try/finally so the temp file is always removed.
+        # Use `try ... finally` so the temporary recording file is deleted after transcription.
         try:
-            # Send the temp file for transcription.
-            text = self.Transcribefile(audiopath)
 
-            # If transcription succeeded, show it to the user.
-            if text:
-                print(f"You (voice): {text}")
+            # Transcribe the recorded file with Faster-Whisper.
+            Text = self.TranscribeFile(AudioPath)
 
-            # Return the transcript.
-            return text
+            # If text was recognized, show it in the terminal for transparency.
+            if Text:
+                print(f"You (voice): {Text}")
 
-        # Always remove the temp file.
+            # Return the recognized text to `JournalAssistBot.py`.
+            return Text
+
+        # Always delete the temporary file, even when Whisper fails.
         finally:
+
+            # Use a nested `try` so cleanup failure does not hide the real app flow.
             try:
-                os.remove(audiopath)
+
+                # Delete the temporary recording file.
+                os.remove(AudioPath)
+
+            # Ignore cleanup errors because the recording has already been processed or failed.
             except Exception:
                 pass
 
-    # Ask OpenRouter to generate speech audio and save it to a file.
-    def Generatefile(self, text, outputpath):
-        # If no API key exists, fail gracefully.
-        if not self.apikey:
-            print("OpenRouter API key not found for voice output.")
-            return False
+    # Define the public method used by the main app to speak assistant text.
+    def Speak(self, Text):
+        """
+        Speak one assistant message using local Kokoro.
 
-        # Use try so TTS failure does not crash the app.
-        try:
-            # Build request headers.
-            headers = {
-                "Authorization": f"Bearer {self.apikey}",
-                "Content-Type": "application/json",
-            }
+        Parameters:
+        - `Text`: assistant message to convert into speech.
+        """
 
-            # Build the audio output payload.
-            payload = {
-                "model": self.ttsmodel,
-                "messages": [{"role": "user", "content": text}],
-                "modalities": ["text", "audio"],
-                "audio": {
-                    "voice": self.ttsvoice,
-                    "format": self.ttsformat,
-                },
-                "stream": True,
-            }
-
-            # Send the streaming request.
-            response = requests.post(
-                self.baseurl,
-                headers=headers,
-                json=payload,
-                stream=True,
-                timeout=120,
-            )
-
-            # Raise on HTTP failure.
-            response.raise_for_status()
-
-            # Collect base64 audio chunks here.
-            audiochunks = []
-
-            # Loop over streamed lines from the server.
-            for line in response.iter_lines():
-                # Skip empty lines.
-                if not line:
-                    continue
-
-                # Decode the line into text.
-                decoded = line.decode("utf-8")
-
-                # Only process SSE data lines.
-                if not decoded.startswith("data: "):
-                    continue
-
-                # Remove the SSE prefix.
-                chunktext = decoded[len("data: "):]
-
-                # Stop when the stream finishes.
-                if chunktext.strip() == "[DONE]":
-                    break
-
-                # Parse the JSON chunk.
-                chunk = json.loads(chunktext)
-
-                # Read the delta object.
-                delta = chunk["choices"][0].get("delta", {})
-
-                # Read any audio data present.
-                audio = delta.get("audio", {})
-
-                # If this chunk contains audio, keep it.
-                if audio.get("data"):
-                    audiochunks.append(audio["data"])
-
-            # If no audio was returned, fail gracefully.
-            if not audiochunks:
-                return False
-
-            # Join the base64 chunks and decode them.
-            audiobytes = base64.b64decode("".join(audiochunks))
-
-            # Write the audio bytes to disk.
-            with open(outputpath, "wb") as f:
-                f.write(audiobytes)
-
-            # Report success.
-            return True
-
-        # If anything fails, print and return failure.
-        except Exception as exc:
-            print(f"OpenRouter audio generation failed: {exc}")
-            return False
-
-    # Speak assistant text using OpenRouter audio generation.
-    def Speak(self, text):
         # If spoken output is disabled, do nothing.
-        if not self.outputenabled:
+        if not self.OutputEnabled:
             return
 
-        # If text is empty, do nothing.
-        if not text:
+        # If the text is empty, do nothing.
+        if not Text:
             return
 
-        # Use a temp wav file for the generated audio.
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp:
-            temppath = temp.name
+        # Make sure the Kokoro model is loaded.
+        if not self.LoadTtsModel():
+            return
 
-        # Use try/finally so the temp file is cleaned up.
+        # Use `try ... except` so TTS errors do not crash the app.
         try:
-            # Ask OpenRouter to generate audio into the temp file.
-            ok = self.Generatefile(text, temppath)
 
-            # If generation failed, stop quietly.
-            if not ok:
-                return
+            # Ask Kokoro to generate audio chunks from the text.
+            Generator = self.TtsPipeline(Text, voice=self.TtsVoice)
 
-            # Read the generated wav file.
-            data, samplerate = sf.read(temppath, dtype="float32")
+            # Loop through each generated audio chunk.
+            for Item in Generator:
 
-            # Play the audio through the speakers.
-            sd.play(data, samplerate)
+                # Kokoro returns multiple values; the final value is the audio waveform.
+                Audio = Item[-1]
 
-            # Wait until playback finishes.
-            sd.wait()
+                # Play this generated waveform through the speakers.
+                self.PlayAudio(Audio, self.TtsNativeRate)
 
-        # Always remove the temp file.
-        finally:
-            try:
-                os.remove(temppath)
-            except Exception:
-                pass
+        # Catch Kokoro generation errors.
+        except Exception as Error:
 
-
-# This wrapper chooses which voice backend to use.
-class VoiceEngine:
-    # Python requires __init__ for construction.
-    def __init__(self, inputenabled=True, outputenabled=False):
-        
-        config = Config()
-        # Read the requested backend from env.
-        self.backendname = str(config.Get("voice.backend", "local")).lower()
-
-        # If env asks for OpenRouter voice, use that backend.
-        if self.backendname == "openrouter":
-            self.backend = OpenRouterVoice(
-                inputenabled=inputenabled,
-                outputenabled=outputenabled,
-            )
-
-        # Otherwise default to local open-source voice.
-        else:
-            self.backendname = "local"
-            self.backend = LocalVoice(
-                inputenabled=inputenabled,
-                outputenabled=outputenabled,
-            )
-
-    # Return the backend name so the main app can log it.
-    def Backendname(self):
-        return self.backendname
-
-    # Delegate Listen to the selected backend.
-    def Listen(self):
-        return self.backend.Listen()
-
-    # Delegate Speak to the selected backend.
-    def Speak(self, text):
-        self.backend.Speak(text)
+            # Print the error and continue the journal session.
+            print(f"Local speech output failed: {Error}")
