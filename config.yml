@@ -10,6 +10,7 @@ voice:
     sttmodel: base.en
     sttdevice: cpu
     sttcompute: int8
+    sttseparateprocess: true
     kokorolang: a
     kokorovoice: af_heart
 

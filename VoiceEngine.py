@@ -40,6 +40,18 @@ Important Python syntax used here:
 # Import `os` so temporary audio files can be deleted after use.
 import os
 
+# Import `json` so subprocess transcription results can be parsed cleanly.
+import json
+
+# Import `sys` so subprocess transcription uses the same Python environment.
+import sys
+
+# Import `subprocess` so Whisper can run outside the OpenCV webcam process.
+import subprocess
+
+# Import `warnings` so known third-party library warnings can be kept out of the demo flow.
+import warnings
+
 # Import `tempfile` so Python can create safe temporary `.wav` files.
 import tempfile
 
@@ -54,6 +66,17 @@ import soundfile as sf
 
 # Import the project config helper so voice settings can live in `config.yml`.
 from config import Config
+
+
+# Keep common third-party model warnings from cluttering the terminal during demos.
+warnings.filterwarnings(
+    "ignore",
+    message="dropout option adds dropout after all but last recurrent layer.*",
+)
+warnings.filterwarnings(
+    "ignore",
+    message="`torch.nn.utils.weight_norm` is deprecated.*",
+)
 
 
 # Define the voice engine class used by the main journaling app.
@@ -121,6 +144,9 @@ class VoiceEngine:
         # Read the Faster-Whisper compute type.
         self.SttCompute = ConfigObject.Get("voice.local.sttcompute", "int8")
 
+        # Read whether speech-to-text should run in a separate process.
+        self.SttSeparateProcess = bool(ConfigObject.Get("voice.local.sttseparateprocess", True))
+
         # Read the Kokoro language code.
         self.TtsLanguage = ConfigObject.Get("voice.local.kokorolang", "a")
 
@@ -136,6 +162,9 @@ class VoiceEngine:
         # Start with no loaded Kokoro pipeline.
         self.TtsPipeline = None
 
+        # Cache device checks so repeated questions do not print the same setup warning.
+        self.AudioDeviceCache = {}
+
     # Define a public method that tells the rest of the app which voice backend is active.
     def BackendName(self):
         """
@@ -148,6 +177,50 @@ class VoiceEngine:
 
         # Return the fixed backend name.
         return self.BackEnd
+
+    # Define a method that asks the operating system whether a device is available.
+    def HasAudioDevice(self, Kind, Quiet=False):
+        """
+        Return whether a default input or output audio device is available.
+
+        Parameters:
+        - `Kind`: either `"input"` or `"output"`.
+        - `Quiet`: whether to avoid printing setup messages.
+        """
+
+        # Return a cached result when available.
+        if Kind in self.AudioDeviceCache:
+            return self.AudioDeviceCache[Kind]
+
+        # Decide which device capability should be checked.
+        ChannelKey = "max_input_channels" if Kind == "input" else "max_output_channels"
+
+        # Ask sounddevice for the default device of the requested kind.
+        try:
+            DeviceInfo = sd.query_devices(kind=Kind)
+        except Exception as Error:
+            if not Quiet:
+                print(f"No default {Kind} device available: {Error}")
+            self.AudioDeviceCache[Kind] = False
+            return False
+
+        # Some environments return an empty object instead of raising an error.
+        if not DeviceInfo:
+            if not Quiet:
+                print(f"No default {Kind} device available.")
+            self.AudioDeviceCache[Kind] = False
+            return False
+
+        # A usable device should have at least one channel for the requested direction.
+        if int(DeviceInfo.get(ChannelKey, 0)) <= 0:
+            if not Quiet:
+                print(f"Default {Kind} device has no usable channels.")
+            self.AudioDeviceCache[Kind] = False
+            return False
+
+        # Return success if the default device looks usable.
+        self.AudioDeviceCache[Kind] = True
+        return True
 
     # Define a method that asks the operating system for the microphone's preferred sample rate.
     def GetDefaultInputRate(self):
@@ -319,6 +392,10 @@ class VoiceEngine:
         # Tell the user when recording starts.
         print(f"Recording for {self.RecordSeconds:.0f} seconds. Speak now...")
 
+        # Stop early with a clear message if no microphone is available.
+        if not self.HasAudioDevice("input"):
+            return ""
+
         # Build a list of sample rates to try.
         CandidateRates = [
             self.SampleRate,
@@ -475,6 +552,10 @@ class VoiceEngine:
         - Empty string if transcription failed.
         """
 
+        # Keep PyAV/Faster-Whisper outside the webcam process when configured.
+        if self.SttSeparateProcess:
+            return self.TranscribeFileInProcess(AudioPath)
+
         # Make sure the Whisper model is loaded before transcribing.
         if not self.LoadSttModel():
             return ""
@@ -511,6 +592,53 @@ class VoiceEngine:
             print(f"Local transcription failed: {Error}")
 
             # Return empty text so the main app can fall back to typing.
+            return ""
+
+    # Define a method that transcribes one file in a separate Python process.
+    def TranscribeFileInProcess(self, AudioPath):
+        """
+        Transcribe audio in a helper process so OpenCV and PyAV do not share one runtime.
+        """
+
+        # Build the path to the helper script.
+        ScriptPath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VoiceTranscribe.py")
+
+        # Use `try ... except` so helper-process failures remain recoverable.
+        try:
+            Result = subprocess.run(
+                [
+                    sys.executable,
+                    ScriptPath,
+                    AudioPath,
+                    "--model",
+                    self.SttModelName,
+                    "--device",
+                    self.SttDevice,
+                    "--compute-type",
+                    self.SttCompute,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+
+            # If the helper failed, print a compact diagnostic and fall back to typing.
+            if Result.returncode != 0:
+                ErrorText = Result.stderr.strip() or Result.stdout.strip()
+                print(f"Local transcription failed: {ErrorText}")
+                return ""
+
+            # Parse the final JSON line emitted by the helper.
+            Lines = [Line for Line in Result.stdout.splitlines() if Line.strip()]
+            if not Lines:
+                return ""
+
+            Payload = json.loads(Lines[-1])
+            return Payload.get("text", "").strip()
+
+        except Exception as Error:
+            print(f"Local transcription failed: {Error}")
             return ""
 
     # Define the public method used by the main app to listen once.
@@ -575,6 +703,10 @@ class VoiceEngine:
 
         # If the text is empty, do nothing.
         if not Text:
+            return
+
+        # Stop early with a clear message if no speaker/output device is available.
+        if not self.HasAudioDevice("output"):
             return
 
         # Make sure the Kokoro model is loaded.

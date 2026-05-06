@@ -95,6 +95,40 @@ Input mode: voice
 Speak assistant replies aloud: y
 ```
 
+## Voice Mode Test
+
+Before running the full webcam journal in voice mode, test the local voice stack by itself:
+
+```bash
+python VoiceSelfTest.py --record-seconds 4
+```
+
+This checks:
+
+- visible microphone and speaker devices
+- local Faster-Whisper speech-to-text
+- local Kokoro text-to-speech
+- short microphone recording and transcription
+- short spoken playback
+
+The main app runs local Whisper transcription through `VoiceTranscribe.py` in a
+separate helper process. This keeps the webcam/OpenCV runtime separate from the
+audio/PyAV runtime and avoids common macOS duplicate AVFoundation warnings.
+
+Useful variants:
+
+```bash
+python VoiceSelfTest.py --skip-speak
+python VoiceSelfTest.py --skip-record
+python VoiceSelfTest.py --record-seconds 8
+```
+
+If the test says no audio devices are available:
+
+- macOS: enable Microphone access for Terminal, iTerm, VS Code, or the app you are running from.
+- Windows: check Settings > Privacy & security > Microphone.
+- Linux: check that PortAudio/PulseAudio/PipeWire can see the microphone and speakers.
+
 ## Model Weights
 
 Runtime model files are expected here:
