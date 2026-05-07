@@ -309,13 +309,16 @@ class LLMClient:
         # Build the system prompt that tells the model exactly what sections to output.
         SystemPrompt = (
             "You are an emotion-aware structured journaling assistant. "
-            "Write a concise final reflection using the user's answers and soft facial-emotion cues. "
+            "Use the transcript only as source material. "
+            "Do not copy the user's answers word-for-word. "
+            "Write the journal entry in natural first person, as if the user wrote it privately. "
+            "The reflection should be separate from the journal entry and should not repeat the same wording. "
+            "Use facial-emotion cues softly, never as certain truth. "
+            "Keep the total response concise and emotionally grounded. "
+            "Do not use Markdown, bold text, bullets, or asterisks. "
             "Output exactly these sections:\n"
-            "1. Overall reflection\n"
-            "2. Key patterns by domain\n"
-            "3. Emotion-text mismatches\n"
-            "4. Tomorrow suggestions\n"
-            "5. Short journal entry"
+            "1. Journal entry\n"
+            "2. Reflection"
         )
 
         # Build the user prompt by joining transcript text and final scores.
@@ -344,32 +347,14 @@ class LLMClient:
         if Response:
             return Response
 
-        # Start an empty list for local domain-pattern lines.
-        DomainLines = []
-
-        # Loop over the session records to build simple fallback pattern lines.
-        for Row in SessionRecords:
-
-            # Add one simple summary line per turn.
-            DomainLines.append(
-                f"- {Row['questionkey']}: emotion={Row['dominantemotion']}, "
-                f"stress={Row['stressscore']:.1f}, happiness={Row['happinessscore']:.1f}, "
-                f"productivity={Row['productivityscore']:.1f}"
-            )
-
-        # Return a local summary with the same five-section structure as the LLM prompt.
+        # Return a local summary with the same two-section structure as the LLM prompt.
         return (
-            "1. Overall reflection\n"
-            f"Your day looks mixed overall. Stress was {FinalScores['stress']:.1f}/10, "
-            f"happiness was {FinalScores['happiness']:.1f}/10, and productivity was {FinalScores['productivity']:.1f}/10.\n\n"
-            "2. Key patterns by domain\n"
-            + "\n".join(DomainLines)
-            + "\n\n3. Emotion-text mismatches\n"
-            + f"- mismatch count: {FinalScores['mismatchcount']}\n\n"
-            + "4. Tomorrow suggestions\n"
-            + "- Keep one goal small and specific.\n"
-            + "- Notice which part of the day raised the most stress.\n"
-            + "- Repeat one action that supported a better emotion.\n\n"
-            + "5. Short journal entry\n"
-            + "Today carried a mix of thought, emotion, and reflection. There is enough here to understand the day more clearly and make tomorrow more intentional."
+            "1. Journal entry\n"
+            "Today gave me a chance to pause and notice what was happening beneath the surface. "
+            "Some parts of the day felt heavier than others, but writing it down helped me see the day with more clarity.\n\n"
+            "2. Reflection\n"
+            f"The overall quality of the day was {FinalScores['overallday']:.1f}/10. "
+            f"Stress was {FinalScores['stress']:.1f}/10, happiness was {FinalScores['happiness']:.1f}/10, "
+            f"and productivity was {FinalScores['productivity']:.1f}/10. "
+            "The useful next step is to notice what raised or lowered those scores and carry one small lesson forward."
         )

@@ -103,7 +103,7 @@ class EmotionTracker:
         CheckpointPath=None,
         YoloWeightsPath=None,
         CameraIndex=0,
-        Display=True,
+        Display=None,
         SmoothingWindow=15,
     ):
         """
@@ -136,7 +136,10 @@ class EmotionTracker:
         self.CameraIndex = int(ConfigObject.Get("emotion.cameraindex", CameraIndex))
 
         # Read whether the OpenCV preview window should be shown.
-        self.Display = bool(ConfigObject.Get("emotion.display", Display))
+        if Display is None:
+            self.Display = bool(ConfigObject.Get("emotion.display", True))
+        else:
+            self.Display = bool(Display)
 
         # Read the smoothing window size.
         self.SmoothingWindow = int(ConfigObject.Get("emotion.smoothingwindow", SmoothingWindow))
@@ -189,6 +192,9 @@ class EmotionTracker:
             "facedetected": False,
             "timestamp": None,
         }
+
+        # Store the latest annotated frame so GUI callers can embed the preview.
+        self.LatestFrame = None
 
     # Define a helper that starts the preview process.
     def StartPreview(self):
@@ -331,6 +337,22 @@ class EmotionTracker:
 
             # Return a copy so callers do not accidentally mutate the internal dictionary.
             return dict(self.Latest)
+
+    # Define a helper that returns the latest annotated webcam frame.
+    def GetPreviewFrame(self):
+        """
+        Return a copy of the latest annotated preview frame.
+        """
+
+        # Lock shared state while reading the latest frame.
+        with self.Lock:
+
+            # If no frame has been captured yet, return `None`.
+            if self.LatestFrame is None:
+                return None
+
+            # Return a copy so GUI callers can resize or convert it safely.
+            return self.LatestFrame.copy()
 
     # Define a helper that starts collecting samples for one question.
     def CaptureBegin(self, QuestionKey=None):
@@ -584,8 +606,8 @@ class EmotionTracker:
                         if self.CaptureActive:
                             self.CaptureBuffer.append(Row)
 
-                    # If display mode is on, draw the current face box and stable emotion label.
-                    if self.Display and Box is not None:
+                    # Draw the current face box and stable emotion label.
+                    if Box is not None:
                         X1, Y1, X2, Y2 = Box
                         cv2.rectangle(DisplayFrame, (X1, Y1), (X2, Y2), (0, 255, 0), 2)
                         cv2.putText(
@@ -606,18 +628,21 @@ class EmotionTracker:
                         self.Latest["facedetected"] = False
                         self.Latest["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
 
-                    # If display mode is on, show a small status line in the preview.
-                    if self.Display:
-                        SnapshotData = self.Snapshot()
-                        cv2.putText(
-                            DisplayFrame,
-                            f"No face detected | last={SnapshotData['stableemotion']}",
-                            (10, 30),
-                            cv2.FONT_HERSHEY_SIMPLEX,
-                            0.7,
-                            (0, 200, 255),
-                            2,
-                        )
+                    # Show a small status line in the preview.
+                    SnapshotData = self.Snapshot()
+                    cv2.putText(
+                        DisplayFrame,
+                        f"No face detected | last={SnapshotData['stableemotion']}",
+                        (10, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7,
+                        (0, 200, 255),
+                        2,
+                    )
+
+                # Store the latest annotated frame for GUI preview embedding.
+                with self.Lock:
+                    self.LatestFrame = DisplayFrame.copy()
 
                 # If display mode is enabled, show the preview frame.
                 if self.Display:

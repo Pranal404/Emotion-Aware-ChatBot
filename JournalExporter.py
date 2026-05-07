@@ -3,17 +3,14 @@ Session export layer.
 
 What this file does:
 1. Save the finished journal session as JSON.
-2. Save the same session as a readable Word `.docx` document.
-3. Keep both files under the same timestamped base name so they belong to the same run.
+2. Keep the JSON under a timestamped base name so each run is preserved.
 
 Why this file exists:
 - The main application should focus on conversation flow, not file formatting.
 - JSON is useful for debugging and future analysis.
-- DOCX is useful for demos, review, and sharing.
 
 Python syntax notes used here:
 - Dictionaries are used to build structured JSON payloads.
-- `Document()` comes from `python-docx` and creates a new Word document object.
 """
 
 # Import `os` so this file can create folders and build file paths.
@@ -24,9 +21,6 @@ import json
 
 # Import `time` so filenames and export metadata can include the current timestamp.
 import time
-
-# Import `Document` so the app can create a Word document.
-from docx import Document
 
 # Import the config helper so the export folder can come from `config.yml`.
 from config import Config
@@ -103,6 +97,9 @@ class JournalExporter:
         """
         Save the full session as a readable Word document.
         """
+
+        # Import lazily because normal app sessions no longer generate DOCX files.
+        from docx import Document
 
         # Add the `.docx` extension to the shared base path.
         Path = f"{BasePath}.docx"
@@ -191,7 +188,7 @@ class JournalExporter:
     # Define the single public export method used by the main app.
     def SaveAll(self, SessionRecords, FinalScores, FinalSummary, Metadata):
         """
-        Save both JSON and DOCX files for one completed session.
+        Save the JSON file for one completed session.
         """
 
         # Build one shared timestamped base path.
@@ -200,11 +197,8 @@ class JournalExporter:
         # Save the JSON file.
         JsonPath = self.SaveJson(BasePath, SessionRecords, FinalScores, FinalSummary, Metadata)
 
-        # Save the DOCX file.
-        DocxPath = self.SaveDocx(BasePath, SessionRecords, FinalScores, FinalSummary, Metadata)
-
-        # Return both output paths in one dictionary.
+        # DOCX generation is intentionally disabled for normal sessions.
         return {
             "jsonpath": JsonPath,
-            "docxpath": DocxPath,
+            "docxpath": None,
         }

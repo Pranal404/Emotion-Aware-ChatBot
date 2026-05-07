@@ -4,13 +4,15 @@ This project is a webcam-based emotion-aware journaling assistant. It asks struc
 
 ## Runtime Pipeline
 
-1. `JournalAssistBot.py` starts the application.
-2. `EmotionTracker.py` opens the webcam and detects the user's face with YOLO.
-3. `Inference.py` loads the trained emotion checkpoint and predicts facial emotion from the cropped face.
-4. `VoiceEngine.py` optionally records user speech and transcribes it with local Whisper.
-5. `ScoreEngine.py` combines text hints and facial emotion into journal scores.
-6. `LLMClient.py` sends structured context to OpenRouter for assistant replies.
-7. `JournalExporter.py` saves the final session into `Results/sessions`.
+1. `JournalBotGUI.py` starts the desktop GUI, or `JournalAssistBot.py` starts the terminal app.
+2. `JournalSession.py` coordinates one journal session for GUI callers.
+3. `JournalFlow.py` stores GUI-safe question, follow-up, and metadata helpers.
+4. `EmotionTracker.py` opens the webcam and detects the user's face with YOLO.
+5. `Inference.py` loads the trained emotion checkpoint and predicts facial emotion from the cropped face.
+6. `VoiceEngine.py` optionally records user speech and transcribes it with local Whisper.
+7. `ScoreEngine.py` combines text hints and facial emotion into journal scores.
+8. `LLMClient.py` sends structured context to OpenRouter for assistant replies.
+9. `JournalExporter.py` saves the final session into `Results/sessions`.
 
 ## Repository Contents
 
@@ -20,6 +22,15 @@ config.yml
 Inference.py
 EmotionTracker.py
 JournalAssistBot.py
+JournalBotGUI.py
+gui/
+  theme.py
+  session_page.py
+  history_page.py
+  summary_format.py
+JournalFlow.py
+JournalHistory.py
+JournalSession.py
 JournalExporter.py
 LLMClient.py
 ScoreEngine.py
@@ -68,13 +79,24 @@ Do not commit `.env`.
 
 ## Run
 
-Run from the repository root:
+Run the desktop GUI from the repository root:
+
+```bash
+python JournalBotGUI.py
+```
+
+The GUI has two pages:
+
+- Session page: webcam preview, scrollable journal chat, typed answers, voice answers, and final results.
+- Calendar page: previous saved sessions grouped by date from `Results/sessions/*.json`.
+
+You can still run the original terminal version:
 
 ```bash
 python JournalAssistBot.py
 ```
 
-The app will ask:
+The terminal app will ask:
 
 ```text
 Input mode [text/voice/hybrid] (default text):
@@ -148,7 +170,7 @@ Journal output files are saved to:
 Results/sessions/
 ```
 
-Generated `.json`, `.docx`, and audio files are ignored by Git.
+Generated `.json` and audio files are ignored by Git. Normal app sessions do not generate `.docx` files.
 
 ## Notes For Teammates
 

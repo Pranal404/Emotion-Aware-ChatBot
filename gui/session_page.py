@@ -1,0 +1,545 @@
+"""
+Live journal-session page for the desktop GUI.
+
+This module owns the chat UI, webcam preview, text/voice input controls, and
+session lifecycle buttons. Keep formatting-only code in summary_format.py.
+"""
+
+import threading
+
+import cv2
+from PIL import Image
+import customtkinter as ctk
+
+from JournalSession import JournalSession
+from gui.summary_format import FormatFinalResult
+from gui.theme import (
+    FinishButtonStyle,
+    HeaderButtonSize,
+    JournalButtonStyle,
+    PrimaryButtonStyle,
+    QuietButtonStyle,
+    SecondaryButtonStyle,
+    StartButtonStyle,
+    Theme,
+)
+
+
+class SessionPage(ctk.CTkFrame):
+    """
+    Live journaling page.
+    """
+
+    def __init__(self, App):
+        super().__init__(App, fg_color=Theme["app_bg"])
+
+        self.App = App
+        self.Session = None
+        self.PreviewImage = None
+        self.IsBusy = False
+        self.PreviewLoopStarted = False
+
+        self.ModeVar = ctk.StringVar(value="text")
+        self.VoiceOutputVar = ctk.IntVar(value=0)
+
+        self.BuildLayout()
+        self.SetInputEnabled(False)
+
+    def BuildLayout(self):
+        """
+        Build the page widgets.
+        """
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        Header = ctk.CTkFrame(self, corner_radius=0, fg_color=Theme["header_bg"])
+        Header.grid(row=0, column=0, sticky="ew")
+        Header.grid_columnconfigure(0, weight=1)
+
+        Title = ctk.CTkLabel(
+            Header,
+            text="Journal.AI",
+            font=ctk.CTkFont(size=24, weight="bold"),
+            text_color=Theme["button_text"],
+        )
+        Title.grid(row=0, column=0, padx=18, pady=14, sticky="w")
+
+        Controls = ctk.CTkFrame(Header, fg_color="transparent")
+        Controls.grid(row=0, column=1, padx=18, pady=10, sticky="e")
+
+        self.ModeControl = ctk.CTkSegmentedButton(
+            Controls,
+            values=["text", "voice", "hybrid"],
+            variable=self.ModeVar,
+            fg_color=Theme["panel_alt"],
+            selected_color=Theme["accent"],
+            selected_hover_color=Theme["button_hover"],
+            unselected_color=Theme["panel_alt"],
+            unselected_hover_color=Theme["border"],
+            text_color=Theme["ink"],
+        )
+        self.ModeControl.grid(row=0, column=0, padx=(0, 10))
+
+        self.VoiceSwitch = ctk.CTkSwitch(
+            Controls,
+            text="VoiceOver",
+            variable=self.VoiceOutputVar,
+            text_color=Theme["button_text"],
+            button_color=Theme["button_text"],
+            button_hover_color=Theme["panel_alt"],
+            progress_color=Theme["accent"],
+        )
+        self.VoiceSwitch.grid(row=0, column=1, padx=(0, 10))
+
+        self.StartButton = ctk.CTkButton(
+            Controls,
+            text="Start session",
+            **HeaderButtonSize,
+            command=self.StartSession,
+            **StartButtonStyle,
+        )
+        self.StartButton.grid(row=0, column=2, padx=(0, 10))
+
+        self.FinishButton = ctk.CTkButton(
+            Controls,
+            text="Finish session",
+            **HeaderButtonSize,
+            command=self.FinishSession,
+            state="disabled",
+            **FinishButtonStyle,
+        )
+        self.FinishButton.grid(row=0, column=3, padx=(0, 10))
+
+        self.HistoryButton = ctk.CTkButton(
+            Controls,
+            text="View journal",
+            **HeaderButtonSize,
+            command=self.App.ShowHistoryPage,
+            **JournalButtonStyle,
+        )
+        self.HistoryButton.grid(row=0, column=4)
+
+        Main = ctk.CTkFrame(self, corner_radius=0, fg_color=Theme["app_bg"])
+        Main.grid(row=1, column=0, sticky="nsew")
+        Main.grid_columnconfigure(0, weight=3)
+        Main.grid_columnconfigure(1, weight=1)
+        Main.grid_rowconfigure(0, weight=1)
+
+        ChatArea = ctk.CTkFrame(Main, fg_color=Theme["panel_bg"], border_color=Theme["border"], border_width=1)
+        ChatArea.grid(row=0, column=0, padx=(18, 9), pady=18, sticky="nsew")
+        ChatArea.grid_columnconfigure(0, weight=1)
+        ChatArea.grid_rowconfigure(0, weight=1)
+
+        self.ChatScroll = ctk.CTkScrollableFrame(ChatArea, fg_color=Theme["input_bg"])
+        self.ChatScroll.grid(row=0, column=0, padx=10, pady=10, sticky="nsew")
+        self.ChatScroll.grid_columnconfigure(0, weight=1)
+
+        InputArea = ctk.CTkFrame(ChatArea, fg_color="transparent")
+        InputArea.grid(row=1, column=0, padx=10, pady=(0, 10), sticky="ew")
+        InputArea.grid_columnconfigure(0, weight=1)
+
+        self.AnswerBox = ctk.CTkTextbox(
+            InputArea,
+            height=76,
+            wrap="word",
+            fg_color=Theme["input_bg"],
+            border_color=Theme["border"],
+            border_width=1,
+            text_color=Theme["ink"],
+        )
+        self.AnswerBox.grid(row=0, column=0, padx=(0, 10), sticky="ew")
+
+        ButtonColumn = ctk.CTkFrame(InputArea, fg_color="transparent")
+        ButtonColumn.grid(row=0, column=1, sticky="ns")
+
+        self.MicButton = ctk.CTkButton(
+            ButtonColumn,
+            text="Mic",
+            width=104,
+            command=self.RecordVoice,
+            **QuietButtonStyle,
+        )
+        self.MicButton.grid(row=0, column=0, pady=(0, 8))
+
+        self.SubmitButton = ctk.CTkButton(
+            ButtonColumn,
+            text="Submit",
+            width=104,
+            command=self.SubmitTypedAnswer,
+            **PrimaryButtonStyle,
+        )
+        self.SubmitButton.grid(row=1, column=0)
+
+        Side = ctk.CTkFrame(Main, fg_color=Theme["panel_bg"], border_color=Theme["border"], border_width=1)
+        Side.grid(row=0, column=1, padx=(9, 18), pady=18, sticky="nsew")
+        Side.grid_columnconfigure(0, weight=1)
+
+        self.PreviewLabel = ctk.CTkLabel(
+            Side,
+            text="Webcam preview will appear after starting.",
+            width=360,
+            height=240,
+            fg_color=Theme["input_bg"],
+            text_color=Theme["muted_ink"],
+            corner_radius=8,
+        )
+        self.PreviewLabel.grid(row=0, column=0, padx=14, pady=(14, 10), sticky="ew")
+
+        self.StatusLabel = ctk.CTkLabel(Side, text="Status: ready", anchor="w", text_color=Theme["muted_ink"])
+        self.StatusLabel.grid(row=1, column=0, padx=14, pady=(2, 2), sticky="ew")
+
+        self.ProgressLabel = ctk.CTkLabel(Side, text="Question: -", anchor="w", text_color=Theme["ink"])
+        self.ProgressLabel.grid(row=2, column=0, padx=14, pady=2, sticky="ew")
+
+        self.EmotionLabel = ctk.CTkLabel(Side, text="Emotion: -", anchor="w", text_color=Theme["ink"])
+        self.EmotionLabel.grid(row=3, column=0, padx=14, pady=2, sticky="ew")
+
+        self.FaceLabel = ctk.CTkLabel(Side, text="Face detected: -", anchor="w", text_color=Theme["ink"])
+        self.FaceLabel.grid(row=4, column=0, padx=14, pady=2, sticky="ew")
+
+        self.ResultTitle = ctk.CTkLabel(
+            Side,
+            text="Session result",
+            font=ctk.CTkFont(size=16, weight="bold"),
+            anchor="w",
+            text_color=Theme["ink"],
+        )
+        self.ResultTitle.grid(row=5, column=0, padx=14, pady=(18, 4), sticky="ew")
+
+        self.ResultBox = ctk.CTkTextbox(
+            Side,
+            height=265,
+            wrap="word",
+            fg_color=Theme["input_bg"],
+            border_color=Theme["border"],
+            border_width=1,
+            text_color=Theme["ink"],
+        )
+        self.ResultBox.grid(row=6, column=0, padx=14, pady=(0, 14), sticky="nsew")
+        Side.grid_rowconfigure(6, weight=1)
+        self.SetResultText("Results will appear here after the session ends.")
+
+        self.AddMessage(
+            "Assistant",
+            "Start a session when you are ready. I will ask structured journal questions and save the final reflection.",
+        )
+
+    def SetInputEnabled(self, Enabled):
+        """
+        Enable or disable answer controls.
+        """
+
+        State = "normal" if Enabled else "disabled"
+        self.AnswerBox.configure(state=State)
+        self.SubmitButton.configure(state=State)
+
+        MicState = State
+        CurrentMode = self.Session.InputMode if self.Session else self.ModeVar.get()
+        if Enabled and CurrentMode == "text":
+            MicState = "disabled"
+        self.MicButton.configure(state=MicState)
+
+    def SetBusy(self, Busy, Message=None):
+        """
+        Toggle busy state for long-running work.
+        """
+
+        self.IsBusy = Busy
+        if Message:
+            self.StatusLabel.configure(text=f"Status: {Message}")
+
+        if Busy:
+            self.SetInputEnabled(False)
+            self.StartButton.configure(state="disabled")
+            self.FinishButton.configure(state="disabled")
+        else:
+            SessionRunning = self.Session is not None and not self.Session.Finished
+            self.StartButton.configure(state="disabled" if SessionRunning else "normal")
+            self.FinishButton.configure(state="normal" if SessionRunning else "disabled")
+            if SessionRunning:
+                self.SetInputEnabled(True)
+
+    def AddMessage(self, Role, Text):
+        """
+        Add one message bubble to the scrollable chat.
+        """
+
+        Row = len(self.ChatScroll.winfo_children())
+        IsUser = Role.lower() == "you"
+
+        BubbleColor = Theme["user_bubble"] if IsUser else Theme["assistant_bubble"]
+        TextColor = Theme["ink"]
+        Sticky = "e" if IsUser else "w"
+
+        Bubble = ctk.CTkFrame(self.ChatScroll, fg_color=BubbleColor, corner_radius=8)
+        Bubble.grid(row=Row, column=0, padx=10, pady=6, sticky=Sticky)
+
+        Label = ctk.CTkLabel(
+            Bubble,
+            text=f"{Role}: {Text}",
+            justify="left",
+            wraplength=680,
+            text_color=TextColor,
+        )
+        Label.grid(row=0, column=0, padx=12, pady=9, sticky="w")
+
+        self.after(50, self.ScrollChatToBottom)
+
+    def ScrollChatToBottom(self):
+        """
+        Move the chat scroll area to the latest message.
+        """
+
+        Canvas = getattr(self.ChatScroll, "_parent_canvas", None)
+        if Canvas is not None:
+            Canvas.yview_moveto(1.0)
+
+    def StartSession(self):
+        """
+        Start a new journal session in a background thread.
+        """
+
+        if self.IsBusy:
+            return
+
+        if self.Session and not self.Session.Finished:
+            self.Session.Stop()
+
+        self.SetResultText("Results will appear here after the session ends.")
+        self.StartButton.configure(text="Start session")
+        self.ModeControl.configure(state="disabled")
+        self.VoiceSwitch.configure(state="disabled")
+        self.SetBusy(True, "starting models and webcam")
+
+        InputMode = self.ModeVar.get()
+        VoiceOutput = bool(self.VoiceOutputVar.get())
+
+        def Worker():
+            try:
+                Session = JournalSession(
+                    InputMode=InputMode,
+                    VoiceOutput=VoiceOutput,
+                    WebcamDisplay=False,
+                )
+                Event = Session.Start()
+                self.after(0, lambda: self.OnSessionStarted(Session, Event))
+            except Exception as Error:
+                Message = str(Error)
+                self.after(0, lambda: self.OnBackgroundError(Message))
+
+        threading.Thread(target=Worker, daemon=True).start()
+
+    def OnSessionStarted(self, Session, Event):
+        """
+        Attach the started session to the GUI.
+        """
+
+        self.Session = Session
+        self.FinishButton.configure(state="normal")
+        self.SetBusy(False, "session running")
+        self.AddMessage("Assistant", "Session started. Webcam emotion tracking is active.")
+        self.HandleSessionEvent(Event)
+        if not self.PreviewLoopStarted:
+            self.PreviewLoopStarted = True
+            self.UpdatePreview()
+
+    def SubmitTypedAnswer(self):
+        """
+        Submit the text currently in the answer box.
+        """
+
+        Text = self.AnswerBox.get("1.0", "end").strip()
+        self.SubmitAnswer(Text, "text")
+
+    def SubmitAnswer(self, Text, Modality):
+        """
+        Submit one answer in a background thread.
+        """
+
+        if self.IsBusy or not self.Session:
+            return
+
+        Text = (Text or "").strip()
+        if not Text:
+            self.StatusLabel.configure(text="Status: type an answer first")
+            return
+
+        self.AnswerBox.delete("1.0", "end")
+        self.AddMessage("You", Text)
+        self.SetBusy(True, "processing answer")
+
+        def Worker():
+            try:
+                Result = self.Session.SubmitAnswer(Text, Modality)
+                self.after(0, lambda: self.OnTurnProcessed(Result))
+            except Exception as Error:
+                Message = str(Error)
+                self.after(0, lambda: self.OnBackgroundError(Message))
+
+        threading.Thread(target=Worker, daemon=True).start()
+
+    def RecordVoice(self):
+        """
+        Record speech, transcribe it, and submit the transcript.
+        """
+
+        if self.IsBusy or not self.Session:
+            return
+
+        self.SetBusy(True, "recording voice answer")
+
+        def Worker():
+            try:
+                Transcript = self.Session.RecordVoiceAnswer()
+                self.after(0, lambda: self.OnVoiceTranscript(Transcript))
+            except Exception as Error:
+                Message = str(Error)
+                self.after(0, lambda: self.OnBackgroundError(Message))
+
+        threading.Thread(target=Worker, daemon=True).start()
+
+    def OnVoiceTranscript(self, Transcript):
+        """
+        Handle speech-to-text output from the voice engine.
+        """
+
+        Transcript = (Transcript or "").strip()
+        if not Transcript:
+            self.SetBusy(False, "voice transcription failed")
+            return
+
+        self.SetBusy(False, "voice transcript ready")
+        self.SubmitAnswer(Transcript, "voice")
+
+    def OnTurnProcessed(self, Result):
+        """
+        Render the assistant reply and the next event.
+        """
+
+        self.SetBusy(False, "session running")
+
+        if Result.get("type") == "turn":
+            Reply = Result.get("assistantreply", "")
+            if Reply:
+                self.AddMessage("Assistant", Reply)
+            self.HandleSessionEvent(Result.get("next", {}))
+        else:
+            self.HandleSessionEvent(Result)
+
+    def HandleSessionEvent(self, Event):
+        """
+        Render question, status, or finished events.
+        """
+
+        EventType = Event.get("type")
+
+        if EventType == "question":
+            Prefix = "Follow-up" if Event.get("isfollowup") else "Question"
+            QuestionText = Event.get("question", "")
+            self.ProgressLabel.configure(
+                text=f"Question: {Event.get('questionindex', '-')}/{Event.get('totalquestions', '-')}"
+            )
+            self.AddMessage("Assistant", f"{Prefix}: {QuestionText}")
+            self.SetBusy(False, "waiting for your answer")
+            return
+
+        if EventType == "finished":
+            self.ShowFinalResult(Event)
+            return
+
+        if EventType == "status":
+            self.StatusLabel.configure(text=f"Status: {Event.get('message', '')}")
+
+    def FinishSession(self):
+        """
+        Finish the current session and export results.
+        """
+
+        if self.IsBusy or not self.Session:
+            return
+
+        self.SetBusy(True, "generating final summary")
+
+        def Worker():
+            try:
+                Event = self.Session.FinishSession()
+                self.after(0, lambda: self.ShowFinalResult(Event))
+            except Exception as Error:
+                Message = str(Error)
+                self.after(0, lambda: self.OnBackgroundError(Message))
+
+        threading.Thread(target=Worker, daemon=True).start()
+
+    def ShowFinalResult(self, Event):
+        """
+        Display final scores and summary on page 1.
+        """
+
+        self.SetBusy(False, "session complete")
+        self.SetInputEnabled(False)
+        self.FinishButton.configure(state="disabled")
+        self.StartButton.configure(text="Start session")
+        self.ModeControl.configure(state="normal")
+        self.VoiceSwitch.configure(state="normal")
+
+        SummaryText = FormatFinalResult(Event)
+        self.SetResultText(SummaryText)
+        self.AddMessage("Assistant", "Session complete. Your final reflection is ready on the right.")
+        self.App.HistoryPage.Refresh()
+
+    def SetResultText(self, Text):
+        """
+        Replace the result panel text.
+        """
+
+        self.ResultBox.configure(state="normal")
+        self.ResultBox.delete("1.0", "end")
+        self.ResultBox.insert("1.0", Text)
+        self.ResultBox.configure(state="disabled")
+
+    def UpdatePreview(self):
+        """
+        Refresh embedded webcam preview and live emotion labels.
+        """
+
+        if self.Session:
+            Frame = self.Session.GetPreviewFrame()
+            if Frame is not None:
+                Frame = cv2.cvtColor(Frame, cv2.COLOR_BGR2RGB)
+                ImageObject = Image.fromarray(Frame).resize((360, 240))
+                self.PreviewImage = ctk.CTkImage(
+                    light_image=ImageObject,
+                    dark_image=ImageObject,
+                    size=(360, 240),
+                )
+                self.PreviewLabel.configure(image=self.PreviewImage, text="")
+
+            Emotion = self.Session.GetEmotionSnapshot()
+            if Emotion:
+                Stable = Emotion.get("stableemotion", "-")
+                Confidence = Emotion.get("avgconfidence", 0)
+                FaceDetected = "yes" if Emotion.get("facedetected") else "no"
+                self.EmotionLabel.configure(text=f"Emotion: {Stable} ({Confidence:.2f})")
+                self.FaceLabel.configure(text=f"Face detected: {FaceDetected}")
+
+        self.after(150, self.UpdatePreview)
+
+    def OnBackgroundError(self, Message):
+        """
+        Show background errors without crashing the GUI.
+        """
+
+        self.SetBusy(False, "error")
+        if not self.Session or self.Session.Finished:
+            self.ModeControl.configure(state="normal")
+            self.VoiceSwitch.configure(state="normal")
+        self.AddMessage("Assistant", f"Something went wrong: {Message}")
+
+    def StopSession(self):
+        """
+        Stop the current session if the app is closing.
+        """
+
+        if self.Session and not self.Session.Finished:
+            self.Session.Stop()
