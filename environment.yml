@@ -23,6 +23,7 @@ dependencies:
       - PyYAML==6.0.2
       - requests==2.32.5
       - python-docx==1.2.0
+      - customtkinter==5.2.2
       - sounddevice==0.5.5
       - soundfile==0.13.1
       - faster-whisper==1.2.1

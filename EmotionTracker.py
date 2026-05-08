@@ -27,6 +27,12 @@ import time
 # Import `threading` so the webcam can run in the background while the main app waits for user input.
 import threading
 
+# Import `multiprocessing` so macOS can show OpenCV preview frames outside the camera thread.
+import multiprocessing
+
+# Import queue exceptions used by the preview frame queue.
+import queue
+
 # Import `Counter` for majority voting and `deque` for rolling smoothing history.
 from collections import Counter, deque
 
@@ -41,6 +47,37 @@ from Inference import Inferencer
 
 # Import the configuration helper so this file can read paths and runtime settings.
 from config import Config
+
+
+# Define a small preview process for OpenCV display.
+def PreviewLoop(FrameQueue, StopEvent):
+    """
+    Show camera preview frames in a separate process.
+
+    Why:
+    - On macOS, OpenCV GUI calls can fail when they run inside a background thread.
+    - Keeping `imshow` here lets the camera tracker keep its background thread safely.
+    """
+
+    # Keep showing frames until the parent asks the preview to stop.
+    while not StopEvent.is_set():
+        try:
+            Frame = FrameQueue.get(timeout=0.1)
+        except queue.Empty:
+            continue
+
+        try:
+            cv2.imshow("Emotion Tracker", Frame)
+
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                StopEvent.set()
+                break
+        except cv2.error as Error:
+            print(f"OpenCV preview unavailable: {Error}")
+            StopEvent.set()
+            break
+
+    cv2.destroyAllWindows()
 
 
 # Define the tracker class used by the main application.
@@ -66,7 +103,7 @@ class EmotionTracker:
         CheckpointPath=None,
         YoloWeightsPath=None,
         CameraIndex=0,
-        Display=True,
+        Display=None,
         SmoothingWindow=15,
     ):
         """
@@ -99,7 +136,10 @@ class EmotionTracker:
         self.CameraIndex = int(ConfigObject.Get("emotion.cameraindex", CameraIndex))
 
         # Read whether the OpenCV preview window should be shown.
-        self.Display = bool(ConfigObject.Get("emotion.display", Display))
+        if Display is None:
+            self.Display = bool(ConfigObject.Get("emotion.display", True))
+        else:
+            self.Display = bool(Display)
 
         # Read the smoothing window size.
         self.SmoothingWindow = int(ConfigObject.Get("emotion.smoothingwindow", SmoothingWindow))
@@ -118,6 +158,12 @@ class EmotionTracker:
 
         # Create the thread field and set it to `None` until `Start()` is called.
         self.Thread = None
+
+        # Store preview-process state. The process keeps OpenCV GUI calls off the camera thread.
+        self.PreviewProcess = None
+        self.PreviewQueue = None
+        self.PreviewStopEvent = None
+        self.PreviewContext = multiprocessing.get_context("spawn")
 
         # Create a lock because the main thread and camera thread share state.
         self.Lock = threading.Lock()
@@ -147,6 +193,92 @@ class EmotionTracker:
             "timestamp": None,
         }
 
+        # Store the latest annotated frame so GUI callers can embed the preview.
+        self.LatestFrame = None
+
+    # Define a helper that starts the preview process.
+    def StartPreview(self):
+        """
+        Start the OpenCV preview process when display mode is enabled.
+        """
+
+        # If preview is disabled, do nothing.
+        if not self.Display:
+            return
+
+        # If a preview process is already alive, do nothing.
+        if self.PreviewProcess is not None and self.PreviewProcess.is_alive():
+            return
+
+        try:
+            self.PreviewQueue = self.PreviewContext.Queue(maxsize=2)
+            self.PreviewStopEvent = self.PreviewContext.Event()
+            self.PreviewProcess = self.PreviewContext.Process(
+                target=PreviewLoop,
+                args=(self.PreviewQueue, self.PreviewStopEvent),
+                daemon=True,
+            )
+            self.PreviewProcess.start()
+        except Exception as Error:
+            print(f"Could not start OpenCV preview: {Error}")
+            self.Display = False
+
+    # Define a helper that stops the preview process.
+    def StopPreview(self):
+        """
+        Stop the OpenCV preview process.
+        """
+
+        # Signal the preview process to exit.
+        if self.PreviewStopEvent is not None:
+            self.PreviewStopEvent.set()
+
+        # Give the preview process a short chance to shut down cleanly.
+        if self.PreviewProcess is not None:
+            self.PreviewProcess.join(timeout=2)
+
+            # If it is still alive, terminate it so the app can exit cleanly.
+            if self.PreviewProcess.is_alive():
+                self.PreviewProcess.terminate()
+                self.PreviewProcess.join(timeout=1)
+
+        # Close the queue handles if they exist.
+        if self.PreviewQueue is not None:
+            self.PreviewQueue.close()
+            self.PreviewQueue.join_thread()
+
+        self.PreviewProcess = None
+        self.PreviewQueue = None
+        self.PreviewStopEvent = None
+
+    # Define a helper that sends one frame to the preview process.
+    def SendPreviewFrame(self, Frame):
+        """
+        Send the newest annotated frame to the preview window.
+        """
+
+        # If preview is disabled or unavailable, do nothing.
+        if not self.Display or self.PreviewQueue is None:
+            return
+
+        # If the preview process stopped itself, stop trying to send frames.
+        if self.PreviewStopEvent is not None and self.PreviewStopEvent.is_set():
+            self.Display = False
+            return
+
+        # Keep only the latest frames so emotion tracking is not slowed by display.
+        try:
+            self.PreviewQueue.put_nowait(Frame)
+        except queue.Full:
+            try:
+                self.PreviewQueue.get_nowait()
+                self.PreviewQueue.put_nowait(Frame)
+            except queue.Empty:
+                pass
+        except Exception as Error:
+            print(f"OpenCV preview disabled: {Error}")
+            self.Display = False
+
     # Define a helper that starts the background webcam thread.
     def Start(self):
         """
@@ -162,6 +294,9 @@ class EmotionTracker:
 
         # Clear any old stop signal from a previous run.
         self.StopEvent.clear()
+
+        # Start the optional OpenCV preview before the camera thread begins sending frames.
+        self.StartPreview()
 
         # Create the background thread and tell it to run `LoopRun`.
         self.Thread = threading.Thread(target=self.LoopRun, daemon=True)
@@ -185,6 +320,9 @@ class EmotionTracker:
         if self.Thread is not None:
             self.Thread.join(timeout=2)
 
+        # Stop the optional preview process.
+        self.StopPreview()
+
         # Close all OpenCV windows.
         cv2.destroyAllWindows()
 
@@ -199,6 +337,22 @@ class EmotionTracker:
 
             # Return a copy so callers do not accidentally mutate the internal dictionary.
             return dict(self.Latest)
+
+    # Define a helper that returns the latest annotated webcam frame.
+    def GetPreviewFrame(self):
+        """
+        Return a copy of the latest annotated preview frame.
+        """
+
+        # Lock shared state while reading the latest frame.
+        with self.Lock:
+
+            # If no frame has been captured yet, return `None`.
+            if self.LatestFrame is None:
+                return None
+
+            # Return a copy so GUI callers can resize or convert it safely.
+            return self.LatestFrame.copy()
 
     # Define a helper that starts collecting samples for one question.
     def CaptureBegin(self, QuestionKey=None):
@@ -452,8 +606,8 @@ class EmotionTracker:
                         if self.CaptureActive:
                             self.CaptureBuffer.append(Row)
 
-                    # If display mode is on, draw the current face box and stable emotion label.
-                    if self.Display and Box is not None:
+                    # Draw the current face box and stable emotion label.
+                    if Box is not None:
                         X1, Y1, X2, Y2 = Box
                         cv2.rectangle(DisplayFrame, (X1, Y1), (X2, Y2), (0, 255, 0), 2)
                         cv2.putText(
@@ -474,28 +628,25 @@ class EmotionTracker:
                         self.Latest["facedetected"] = False
                         self.Latest["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
 
-                    # If display mode is on, show a small status line in the preview.
-                    if self.Display:
-                        SnapshotData = self.Snapshot()
-                        cv2.putText(
-                            DisplayFrame,
-                            f"No face detected | last={SnapshotData['stableemotion']}",
-                            (10, 30),
-                            cv2.FONT_HERSHEY_SIMPLEX,
-                            0.7,
-                            (0, 200, 255),
-                            2,
-                        )
+                    # Show a small status line in the preview.
+                    SnapshotData = self.Snapshot()
+                    cv2.putText(
+                        DisplayFrame,
+                        f"No face detected | last={SnapshotData['stableemotion']}",
+                        (10, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7,
+                        (0, 200, 255),
+                        2,
+                    )
+
+                # Store the latest annotated frame for GUI preview embedding.
+                with self.Lock:
+                    self.LatestFrame = DisplayFrame.copy()
 
                 # If display mode is enabled, show the preview frame.
                 if self.Display:
-                    cv2.imshow("Emotion Tracker", DisplayFrame)
-
-                    # If the user presses the `q` key inside the OpenCV window, stop the tracker.
-                    if cv2.waitKey(1) & 0xFF == ord("q"):
-                        self.StopEvent.set()
-                        self.Running = False
-                        break
+                    self.SendPreviewFrame(DisplayFrame)
 
         # Use `finally` so cleanup always happens.
         finally:
