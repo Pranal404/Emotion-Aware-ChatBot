@@ -139,7 +139,7 @@ def BuildJournalEntry(Records, Sections, Summary):
 
     if UserAnswers:
         return (
-            "Today I took a moment to check in with myself. "
+            "Today I took a moment to check in with myself."
             "The details I shared gave shape to the day, even if the app could not rewrite them fully this time."
         )
 
