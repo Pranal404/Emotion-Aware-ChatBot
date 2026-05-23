@@ -47,7 +47,7 @@ HeaderButtonStyle = {
     "corner_radius": 10,
     "border_width": 1,
     "border_color": Theme["border"],
-    "font": ("Arial", 13, "bold"),
+    "font": ("Verdana", 16, "bold"),
 }
 
 StartButtonStyle = {

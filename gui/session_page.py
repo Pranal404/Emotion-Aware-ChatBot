@@ -45,6 +45,13 @@ class SessionPage(ctk.CTkFrame):
         self.BuildLayout()
         self.SetInputEnabled(False)
 
+    def OnEnterPressed(self, Event):
+        """
+        Submit on Enter unless Shift is held.
+        """
+        self.SubmitTypedAnswer()
+        return "break"
+
     def BuildLayout(self):
         """
         Build the page widgets.
@@ -68,6 +75,8 @@ class SessionPage(ctk.CTkFrame):
         Controls = ctk.CTkFrame(Header, fg_color="transparent")
         Controls.grid(row=0, column=1, padx=18, pady=10, sticky="e")
 
+        # Buttons for input controls --> Text, voice or hybrid
+
         self.ModeControl = ctk.CTkSegmentedButton(
             Controls,
             values=["text", "voice", "hybrid"],
@@ -81,6 +90,8 @@ class SessionPage(ctk.CTkFrame):
         )
         self.ModeControl.grid(row=0, column=0, padx=(0, 10))
 
+        # Voice option
+
         self.VoiceSwitch = ctk.CTkSwitch(
             Controls,
             text="VoiceOver",
@@ -91,6 +102,8 @@ class SessionPage(ctk.CTkFrame):
             progress_color=Theme["accent"],
         )
         self.VoiceSwitch.grid(row=0, column=1, padx=(0, 10))
+
+        # Start session button
 
         self.StartButton = ctk.CTkButton(
             Controls,
@@ -149,6 +162,10 @@ class SessionPage(ctk.CTkFrame):
             text_color=Theme["ink"],
         )
         self.AnswerBox.grid(row=0, column=0, padx=(0, 10), sticky="ew")
+
+        # Makes it so that pressing return button will submit the user's answers in the textbox
+        self.AnswerBox.bind("<Return>", self.OnEnterPressed)
+        self.AnswerBox.bind("<Shift-Return>", lambda Event: None)
 
         ButtonColumn = ctk.CTkFrame(InputArea, fg_color="transparent")
         ButtonColumn.grid(row=0, column=1, sticky="ns")
@@ -275,16 +292,27 @@ class SessionPage(ctk.CTkFrame):
         Bubble = ctk.CTkFrame(self.ChatScroll, fg_color=BubbleColor, corner_radius=8)
         Bubble.grid(row=Row, column=0, padx=10, pady=6, sticky=Sticky)
 
+
+        # Format the message shown in the chat
         Label = ctk.CTkLabel(
             Bubble,
-            text=f"{Role}: {Text}",
+            text=f"{Text}",
             justify="left",
             wraplength=680,
             text_color=TextColor,
+            font=ctk.CTkFont("Verdana"),
         )
         Label.grid(row=0, column=0, padx=12, pady=9, sticky="w")
 
         self.after(50, self.ScrollChatToBottom)
+
+    def ClearChat(self):
+        """
+        Remove all chat bubbles from the chat area.
+        """
+
+        for Widget in self.ChatScroll.winfo_children():
+            Widget.destroy()
 
     def ScrollChatToBottom(self):
         """
@@ -299,6 +327,7 @@ class SessionPage(ctk.CTkFrame):
         """
         Start a new journal session in a background thread.
         """
+        self.ClearChat()
 
         if self.IsBusy:
             return
@@ -483,8 +512,13 @@ class SessionPage(ctk.CTkFrame):
         self.ModeControl.configure(state="normal")
         self.VoiceSwitch.configure(state="normal")
 
+        # Added logic to hide the camera feed after session finishes.
+        self.PreviewLabel.configure(image=None, text="Webcam preview stopped.")
+        self.PreviewImage = None
+
         SummaryText = FormatFinalResult(Event)
         self.SetResultText(SummaryText)
+
         self.AddMessage("Assistant", "Session complete. Your final reflection is ready on the right.")
         self.App.HistoryPage.Refresh()
 
