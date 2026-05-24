@@ -31,6 +31,7 @@ Theme = {
     "finish_hover": "#B8614C",
     "journal": "#5B6570",
     "journal_hover": "#6F8791",
+    "ready_green": "#36ff6f",
 }
 
 HeaderButtonSize = {"width": 128, "height": 34}
@@ -47,7 +48,7 @@ HeaderButtonStyle = {
     "corner_radius": 10,
     "border_width": 1,
     "border_color": Theme["border"],
-    "font": ("Verdana", 16, "bold"),
+    "font": ("Verdana", 18, "bold"),
 }
 
 StartButtonStyle = {

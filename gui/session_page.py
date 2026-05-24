@@ -19,7 +19,6 @@ from gui.theme import (
     JournalButtonStyle,
     PrimaryButtonStyle,
     QuietButtonStyle,
-    SecondaryButtonStyle,
     StartButtonStyle,
     Theme,
 )
@@ -44,6 +43,8 @@ class SessionPage(ctk.CTkFrame):
 
         self.BuildLayout()
         self.SetInputEnabled(False)
+
+        self.bind("<Configure>", self.OnResize)
 
     def OnEnterPressed(self, Event):
         """
@@ -87,6 +88,7 @@ class SessionPage(ctk.CTkFrame):
             unselected_color=Theme["panel_alt"],
             unselected_hover_color=Theme["border"],
             text_color=Theme["ink"],
+            font=ctk.CTkFont(family="Verdana", size=18, weight="bold"),
         )
         self.ModeControl.grid(row=0, column=0, padx=(0, 10))
 
@@ -100,6 +102,7 @@ class SessionPage(ctk.CTkFrame):
             button_color=Theme["button_text"],
             button_hover_color=Theme["panel_alt"],
             progress_color=Theme["accent"],
+            font=ctk.CTkFont(family="Verdana", size=18, weight="bold"),
         )
         self.VoiceSwitch.grid(row=0, column=1, padx=(0, 10))
 
@@ -156,6 +159,7 @@ class SessionPage(ctk.CTkFrame):
             InputArea,
             height=76,
             wrap="word",
+            font=ctk.CTkFont(size=18),
             fg_color=Theme["input_bg"],
             border_color=Theme["border"],
             border_width=1,
@@ -170,14 +174,19 @@ class SessionPage(ctk.CTkFrame):
         ButtonColumn = ctk.CTkFrame(InputArea, fg_color="transparent")
         ButtonColumn.grid(row=0, column=1, sticky="ns")
 
+        # Button next to answering box for mic
+
         self.MicButton = ctk.CTkButton(
             ButtonColumn,
             text="Mic",
             width=104,
             command=self.RecordVoice,
             **QuietButtonStyle,
+            font=ctk.CTkFont(size=18),
         )
         self.MicButton.grid(row=0, column=0, pady=(0, 8))
+
+        # Button next to answering box for submit
 
         self.SubmitButton = ctk.CTkButton(
             ButtonColumn,
@@ -185,6 +194,7 @@ class SessionPage(ctk.CTkFrame):
             width=104,
             command=self.SubmitTypedAnswer,
             **PrimaryButtonStyle,
+            font=ctk.CTkFont(size=18),
         )
         self.SubmitButton.grid(row=1, column=0)
 
@@ -200,25 +210,26 @@ class SessionPage(ctk.CTkFrame):
             fg_color=Theme["input_bg"],
             text_color=Theme["muted_ink"],
             corner_radius=8,
+            font=ctk.CTkFont(size=18),
         )
         self.PreviewLabel.grid(row=0, column=0, padx=14, pady=(14, 10), sticky="ew")
 
-        self.StatusLabel = ctk.CTkLabel(Side, text="Status: ready", anchor="w", text_color=Theme["muted_ink"])
+        self.StatusLabel = ctk.CTkLabel(Side, text="Status: READY", anchor="w", text_color=Theme["ink"], font=ctk.CTkFont(size=18))
         self.StatusLabel.grid(row=1, column=0, padx=14, pady=(2, 2), sticky="ew")
 
-        self.ProgressLabel = ctk.CTkLabel(Side, text="Question: -", anchor="w", text_color=Theme["ink"])
+        self.ProgressLabel = ctk.CTkLabel(Side, text="Question: -", anchor="w", text_color=Theme["ink"], font=ctk.CTkFont(size=18))
         self.ProgressLabel.grid(row=2, column=0, padx=14, pady=2, sticky="ew")
 
-        self.EmotionLabel = ctk.CTkLabel(Side, text="Emotion: -", anchor="w", text_color=Theme["ink"])
+        self.EmotionLabel = ctk.CTkLabel(Side, text="Emotion: -", anchor="w", text_color=Theme["ink"], font=ctk.CTkFont(size=18))
         self.EmotionLabel.grid(row=3, column=0, padx=14, pady=2, sticky="ew")
 
-        self.FaceLabel = ctk.CTkLabel(Side, text="Face detected: -", anchor="w", text_color=Theme["ink"])
+        self.FaceLabel = ctk.CTkLabel(Side, text="Face detected: -", anchor="w", text_color=Theme["ink"], font=ctk.CTkFont(size=18))
         self.FaceLabel.grid(row=4, column=0, padx=14, pady=2, sticky="ew")
 
         self.ResultTitle = ctk.CTkLabel(
             Side,
             text="Session result",
-            font=ctk.CTkFont(size=16, weight="bold"),
+            font=ctk.CTkFont(size=19, weight="bold"),
             anchor="w",
             text_color=Theme["ink"],
         )
@@ -232,6 +243,10 @@ class SessionPage(ctk.CTkFrame):
             border_color=Theme["border"],
             border_width=1,
             text_color=Theme["ink"],
+            font=ctk.CTkFont(
+                family="Verdana",
+                size=18
+            ),
         )
         self.ResultBox.grid(row=6, column=0, padx=14, pady=(0, 14), sticky="nsew")
         Side.grid_rowconfigure(6, weight=1)
@@ -241,6 +256,17 @@ class SessionPage(ctk.CTkFrame):
             "Assistant",
             "Start a session when you are ready. I will ask structured journal questions and save the final reflection.",
         )
+
+    def OnResize(self, Event):
+        """
+        Dynamically resize existing chat bubbles when the window changes size.
+        """
+
+        WrapLength = max(int(self.winfo_width() * 0.45), 300)
+        for Bubble in self.ChatScroll.winfo_children():
+            for Widget in Bubble.winfo_children():
+                if isinstance(Widget, ctk.CTkLabel):
+                    Widget.configure(wraplength=WrapLength)
 
     def SetInputEnabled(self, Enabled):
         """
@@ -290,19 +316,21 @@ class SessionPage(ctk.CTkFrame):
         Sticky = "e" if IsUser else "w"
 
         Bubble = ctk.CTkFrame(self.ChatScroll, fg_color=BubbleColor, corner_radius=8)
-        Bubble.grid(row=Row, column=0, padx=10, pady=6, sticky=Sticky)
-
+        Bubble.grid(row=Row, column=0, padx=10, pady=6, sticky="ew")
+        Bubble.grid_columnconfigure(0, weight=1)
 
         # Format the message shown in the chat
+        # Changed the wrapping to make it responsive
+
         Label = ctk.CTkLabel(
             Bubble,
             text=f"{Text}",
             justify="left",
-            wraplength=680,
+            wraplength=max(int(self.winfo_width() * 0.45), 300),
             text_color=TextColor,
-            font=ctk.CTkFont("Verdana"),
+            font=ctk.CTkFont("Verdana", size=19),
         )
-        Label.grid(row=0, column=0, padx=12, pady=9, sticky="w")
+        Label.grid(row=0, column=0, padx=12, pady=9, sticky=Sticky)
 
         self.after(50, self.ScrollChatToBottom)
 
