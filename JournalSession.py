@@ -7,14 +7,17 @@ components one step at a time.
 """
 
 import time
+import threading
 
-from EmotionTracker import EmotionTracker
-from JournalFlow import (
-    BuildMetadata,
-    BuildQuestionText,
-    Questions,
-    ShouldAskFollowUp,
+from ConversationFlow import (
+    BuildIntervention,
+    BuildOpeningPrompt,
+    IsQuitIntent,
+    ModeLabel,
+    NormalizeReflectionMode,
 )
+from EmotionTracker import EmotionTracker
+from JournalFlow import BuildMetadata
 from JournalExporter import JournalExporter
 from LLMClient import LLMClient
 from ScoreEngine import JournalScorer
@@ -26,10 +29,17 @@ class JournalSession:
     Manage one active journal session for GUI or other non-terminal callers.
     """
 
-    def __init__(self, InputMode="text", VoiceOutput=False, WebcamDisplay=False):
+    def __init__(
+        self,
+        InputMode="text",
+        VoiceOutput=False,
+        WebcamDisplay=False,
+        ReflectionMode="general",
+    ):
         self.InputMode = InputMode
         self.VoiceOutput = VoiceOutput
         self.WebcamDisplay = WebcamDisplay
+        self.ReflectionMode = NormalizeReflectionMode(ReflectionMode)
 
         self.Voice = None
         self.Tracker = None
@@ -39,21 +49,19 @@ class JournalSession:
 
         self.SessionRecords = []
         self.Metadata = {}
-        self.CurrentQuestionIndex = 0
         self.ActiveQuestion = None
-        self.PendingFollowUpQuestion = None
-        self.LastCoreQuestion = None
         self.Started = False
         self.Finished = False
         self.FinalScores = None
         self.FinalSummary = ""
         self.ExportPaths = {}
-        self.FollowUpCount = 0
-        self.MaxFollowUps = 2
+        self.CoachQuestionCount = 0
+        self.TurnsSinceQuestion = 3
+        self.SpeechLock = threading.Lock()
 
     def Start(self):
         """
-        Start runtime components and return the first question event.
+        Start runtime components and return the first open journal prompt.
         """
 
         if self.Started:
@@ -74,13 +82,15 @@ class JournalSession:
             self.Scorer,
             self.Llm,
         )
+        self.Metadata["reflectionmode"] = self.ReflectionMode
+        self.Metadata["reflectionlabel"] = ModeLabel(self.ReflectionMode)
 
         self.Tracker.Start()
         time.sleep(1.0)
 
         self.Started = True
         self.Finished = False
-        return self.PrepareNextQuestion()
+        return self.PrepareNextPrompt(BuildOpeningPrompt(self.ReflectionMode))
 
     def BuildStatusEvent(self, Message):
         """
@@ -92,49 +102,36 @@ class JournalSession:
             "message": Message,
         }
 
-    def PrepareNextQuestion(self):
+    def PrepareNextPrompt(self, PromptText, Intervention=None):
         """
-        Prepare the next core or follow-up question and start emotion capture.
+        Prepare the next open-ended prompt and start emotion capture.
         """
 
         if self.Finished:
             return self.BuildFinishedEvent()
 
-        if self.PendingFollowUpQuestion:
-            Question = {
-                "key": self.LastCoreQuestion["key"],
-                "text": self.PendingFollowUpQuestion,
-                "askedtext": self.PendingFollowUpQuestion,
-                "isfollowup": True,
-                "parentquestionkey": self.LastCoreQuestion["key"],
-            }
-            self.PendingFollowUpQuestion = None
-        else:
-            if self.CurrentQuestionIndex >= len(Questions):
-                return self.FinishSession()
+        Intervention = Intervention or {
+            "action": "reflect",
+            "reason": "opening_prompt",
+        }
+        IsDirectQuestion = Intervention.get("action") == "ask"
+        PromptText = (PromptText or "").strip()
+        if not PromptText:
+            PromptText = "Keep going if there is more from today you want to add, or type finish when the entry feels complete."
 
-            BaseQuestion = Questions[self.CurrentQuestionIndex]
-            self.CurrentQuestionIndex += 1
-            self.LastCoreQuestion = BaseQuestion
-
-            ScoreSnapshot = self.Scorer.CurrentScores()
-            EmotionSnapshot = self.Tracker.Snapshot()
-            AskedText = BuildQuestionText(
-                BaseQuestion["text"],
-                EmotionSnapshot,
-                ScoreSnapshot,
-            )
-            Question = {
-                "key": BaseQuestion["key"],
-                "text": BaseQuestion["text"],
-                "askedtext": AskedText,
-                "isfollowup": False,
-                "parentquestionkey": None,
-            }
+        Question = {
+            "key": "open_journal",
+            "text": "Open-ended journal entry",
+            "askedtext": PromptText,
+            "isfollowup": IsDirectQuestion,
+            "parentquestionkey": None,
+            "interventionreason": Intervention.get("reason", "open_journal_space"),
+            "interventiontopic": Intervention.get("topic"),
+        }
 
         self.ActiveQuestion = Question
 
-        self.Voice.Speak(Question["askedtext"])
+        self.SpeakAsync(Question["askedtext"])
         self.Tracker.CaptureBegin(Question["key"])
 
         return {
@@ -142,8 +139,10 @@ class JournalSession:
             "question": Question["askedtext"],
             "questionkey": Question["key"],
             "isfollowup": Question["isfollowup"],
-            "questionindex": self.CurrentQuestionIndex,
-            "totalquestions": len(Questions),
+            "questionindex": len(self.SessionRecords) + 1,
+            "totalquestions": "open",
+            "promptlabel": "Follow-up" if IsDirectQuestion else "Journal",
+            "interventionreason": Question["interventionreason"],
             "scores": self.Scorer.CurrentScores(),
             "emotion": self.Tracker.Snapshot(),
         }
@@ -168,7 +167,7 @@ class JournalSession:
 
         EmotionSummary = self.Tracker.CaptureEnd()
 
-        if AnswerText.lower() in {"quit", "exit"}:
+        if IsQuitIntent(AnswerText):
             return self.FinishSession()
 
         Question = self.ActiveQuestion
@@ -179,36 +178,49 @@ class JournalSession:
             EmotionSummary=EmotionSummary,
             AskedText=Question["askedtext"],
             InputModality=InputModality,
+            ReflectionMode=self.ReflectionMode,
         )
 
         TurnRecord["isfollowup"] = Question["isfollowup"]
-        if Question["isfollowup"]:
-            TurnRecord["parentquestionkey"] = Question["parentquestionkey"]
+        TurnRecord["interventionreason"] = Question.get("interventionreason", "open_journal_space")
+        TurnRecord["promptedtopic"] = Question.get("interventiontopic")
 
         CurrentScores = self.Scorer.CurrentScores()
-        AssistantReply = self.Llm.BuildTurnReply(TurnRecord, CurrentScores)
+        Intervention = BuildIntervention(
+            TurnRecord,
+            CurrentScores,
+            self.SessionRecords,
+            self.CoachQuestionCount,
+            self.TurnsSinceQuestion,
+            self.ReflectionMode,
+        )
+
+        if Intervention.get("action") == "ask":
+            self.CoachQuestionCount += 1
+            self.TurnsSinceQuestion = 0
+        else:
+            self.TurnsSinceQuestion += 1
+
+        AssistantReply = self.Llm.BuildJournalCoachPrompt(
+            TurnRecord,
+            CurrentScores,
+            self.SessionRecords + [TurnRecord],
+            self.ReflectionMode,
+            Intervention,
+        )
         TurnRecord["assistantreply"] = AssistantReply
+        TurnRecord["nextaction"] = Intervention.get("action", "reflect")
+        TurnRecord["nextreason"] = Intervention.get("reason", "open_journal_space")
+        TurnRecord["nexttopic"] = Intervention.get("topic")
         self.SessionRecords.append(TurnRecord)
 
-        self.Voice.Speak(AssistantReply)
-
-        if (
-            not Question["isfollowup"]
-            and self.FollowUpCount < self.MaxFollowUps
-            and ShouldAskFollowUp(TurnRecord, CurrentScores)
-        ):
-            FollowUpQuestion = self.Llm.BuildFollowUpQuestion(TurnRecord, CurrentScores)
-            if FollowUpQuestion:
-                self.PendingFollowUpQuestion = FollowUpQuestion
-                self.FollowUpCount += 1
-
         self.ActiveQuestion = None
-        NextEvent = self.PrepareNextQuestion()
+        NextEvent = self.PrepareNextPrompt(AssistantReply, Intervention)
 
         return {
             "type": "turn",
             "turn": TurnRecord,
-            "assistantreply": AssistantReply,
+            "assistantreply": "",
             "scores": CurrentScores,
             "next": NextEvent,
         }
@@ -222,6 +234,22 @@ class JournalSession:
             return ""
         return self.Voice.Listen()
 
+    def SpeakAsync(self, Text):
+        """
+        Speak assistant text without blocking the GUI session flow.
+        """
+
+        if self.Voice is None or not Text:
+            return
+
+        def Worker():
+            with self.SpeechLock:
+                if self.Finished:
+                    return
+                self.Voice.Speak(Text)
+
+        threading.Thread(target=Worker, daemon=True).start()
+
     def FinishSession(self):
         """
         Finalize the current session, export files, and stop the webcam.
@@ -232,7 +260,6 @@ class JournalSession:
 
         self.Finished = True
         self.ActiveQuestion = None
-        self.PendingFollowUpQuestion = None
 
         if self.Scorer is not None:
             self.FinalScores = self.Scorer.CurrentScores()

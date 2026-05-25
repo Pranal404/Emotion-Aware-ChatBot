@@ -60,6 +60,17 @@ PositiveWords = {
     "grateful",
     "thankful",
     "awesome",
+    "relieved",
+    "excited",
+    "confident",
+    "satisfied",
+    "peaceful",
+    "enjoyed",
+    "laughed",
+    "hopeful",
+    "passed",
+    "supported",
+    "helped",
 }
 
 # Store negative words that usually indicate difficulty, pressure, or lower mood.
@@ -82,6 +93,24 @@ NegativeWords = {
     "hurt",
     "difficult",
     "hard",
+    "deadline",
+    "deadlines",
+    "exam",
+    "exams",
+    "quiz",
+    "quizzes",
+    "presentation",
+    "presentations",
+    "rushed",
+    "panic",
+    "panicked",
+    "nervous",
+    "exhausted",
+    "drained",
+    "overloaded",
+    "burnout",
+    "burned",
+    "confused",
 }
 
 # Store words that usually suggest progress or productive activity.
@@ -98,6 +127,18 @@ ProductiveWords = {
     "improved",
     "organized",
     "achieved",
+    "submitted",
+    "prepared",
+    "revised",
+    "planned",
+    "scheduled",
+    "practiced",
+    "cleaned",
+    "emailed",
+    "called",
+    "attended",
+    "resolved",
+    "sent",
 }
 
 # Store words that usually suggest blocked or reduced productivity.
@@ -113,6 +154,11 @@ UnproductiveWords = {
     "avoid",
     "delayed",
     "missed",
+    "forgot",
+    "postponed",
+    "failed",
+    "blocked",
+    "unmotivated",
 }
 
 # Store negation words so simple phrases like "not good" and "not bad" are handled better.
@@ -128,6 +174,70 @@ NegationWords = {
     "isn't",
     "cant",
     "can't",
+}
+
+IntensityWords = {
+    "very",
+    "really",
+    "extremely",
+    "so",
+    "too",
+    "super",
+}
+
+StressPhrases = {
+    "due tomorrow": 2,
+    "too much": 2,
+    "barely slept": 2,
+    "could not sleep": 2,
+    "couldn't sleep": 2,
+    "could not focus": 1,
+    "couldn't focus": 1,
+    "got distracted": 1,
+    "fell behind": 2,
+    "running late": 1,
+}
+
+PositivePhrases = {
+    "went well": 2,
+    "felt better": 1,
+    "had fun": 1,
+    "good news": 1,
+    "felt proud": 2,
+    "felt calm": 1,
+}
+
+ProductivePhrases = {
+    "finished my work": 2,
+    "submitted my assignment": 2,
+    "turned in": 2,
+    "made progress": 2,
+    "got it done": 2,
+    "planned ahead": 1,
+}
+
+UnproductivePhrases = {
+    "putting things off": 2,
+    "kept putting": 2,
+    "could not focus": 1,
+    "couldn't focus": 1,
+    "got distracted": 1,
+    "wasted time": 2,
+}
+
+ModeWordHints = {
+    "study": {
+        "negative": {"assignment", "assignments", "deadline", "exam", "exams", "quiz", "quizzes"},
+        "productive": {"submitted", "studied", "revised", "prepared", "practiced", "attended"},
+    },
+    "work": {
+        "negative": {"deadline", "meeting", "meetings", "client", "manager", "workload"},
+        "productive": {"resolved", "emailed", "scheduled", "sent", "finished", "completed"},
+    },
+    "general": {
+        "positive": {"family", "friend", "friends", "rested", "walked"},
+        "productive": {"errand", "errands", "appointment", "cleaned", "cooked", "walked"},
+    },
 }
 
 # Store simple Ekman-style profiles for every emotion label produced by the model.
@@ -201,6 +311,31 @@ def Tokenize(Text):
     return Tokens
 
 
+def CountPhrases(Text, PhraseWeights):
+    """
+    Count weighted phrase matches in lowercase text.
+    """
+
+    Total = 0
+    for Phrase, Weight in PhraseWeights.items():
+        if Phrase in Text:
+            Total += Weight
+    return Total
+
+
+def NormalizeMode(ReflectionMode):
+    """
+    Return a safe scoring mode key.
+    """
+
+    Mode = (ReflectionMode or "general").strip().lower()
+    if Mode in {"student", "school", "study"}:
+        return "study"
+    if Mode in {"office", "office worker", "worker", "work"}:
+        return "work"
+    return "general"
+
+
 # Define the scoring class used by the main application.
 class JournalScorer:
     """
@@ -253,7 +388,7 @@ class JournalScorer:
         return EmotionProfiles["neutral"]
 
     # Define the one text-analysis method used by `AddTurn(...)`.
-    def GetTextSignal(self, AnswerText):
+    def GetTextSignal(self, AnswerText, ReflectionMode="general"):
         """
         Convert the user's answer text into simple text scores.
 
@@ -274,6 +409,8 @@ class JournalScorer:
 
         # Convert the raw answer into lowercase word tokens.
         Tokens = Tokenize(AnswerText)
+        LowerText = AnswerText.lower()
+        Mode = NormalizeMode(ReflectionMode)
 
         # Start the positive word counter at zero.
         PositiveHits = 0
@@ -295,50 +432,68 @@ class JournalScorer:
 
             # Decide whether a negation appears close before the current word.
             IsNegated = any(Item in NegationWords for Item in PreviousWords)
+            IsIntense = any(Item in IntensityWords for Item in PreviousWords)
+            HitWeight = 2 if IsIntense else 1
 
             # Check whether the word is positive.
             if Word in PositiveWords:
 
                 # If a positive word is negated, count it as negative.
                 if IsNegated:
-                    NegativeHits += 1
+                    NegativeHits += HitWeight
 
                 # Otherwise count it as positive.
                 else:
-                    PositiveHits += 1
+                    PositiveHits += HitWeight
 
             # Check whether the word is negative.
             if Word in NegativeWords:
 
                 # If a negative word is negated, count it as positive.
                 if IsNegated:
-                    PositiveHits += 1
+                    PositiveHits += HitWeight
 
                 # Otherwise count it as negative.
                 else:
-                    NegativeHits += 1
+                    NegativeHits += HitWeight
 
             # Check whether the word suggests productivity.
             if Word in ProductiveWords:
 
                 # If a productivity word is negated, count it as unproductive.
                 if IsNegated:
-                    UnproductiveHits += 1
+                    UnproductiveHits += HitWeight
 
                 # Otherwise count it as productive.
                 else:
-                    ProductiveHits += 1
+                    ProductiveHits += HitWeight
 
             # Check whether the word suggests reduced productivity.
             if Word in UnproductiveWords:
 
                 # If an unproductive word is negated, count it as productive.
                 if IsNegated:
-                    ProductiveHits += 1
+                    ProductiveHits += HitWeight
 
                 # Otherwise count it as unproductive.
                 else:
-                    UnproductiveHits += 1
+                    UnproductiveHits += HitWeight
+
+        PositiveHits += CountPhrases(LowerText, PositivePhrases)
+        NegativeHits += CountPhrases(LowerText, StressPhrases)
+        ProductiveHits += CountPhrases(LowerText, ProductivePhrases)
+        UnproductiveHits += CountPhrases(LowerText, UnproductivePhrases)
+
+        ModeHints = ModeWordHints.get(Mode, {})
+        PositiveHits += sum(1 for Word in Tokens if Word in ModeHints.get("positive", set()))
+        NegativeHits += sum(1 for Word in Tokens if Word in ModeHints.get("negative", set()))
+        ProductiveHits += sum(1 for Word in Tokens if Word in ModeHints.get("productive", set()))
+        UnproductiveHits += sum(1 for Word in Tokens if Word in ModeHints.get("unproductive", set()))
+
+        PositiveHits = min(PositiveHits, 5)
+        NegativeHits = min(NegativeHits, 5)
+        ProductiveHits = min(ProductiveHits, 5)
+        UnproductiveHits = min(UnproductiveHits, 5)
 
         # Start text-only stress at a neutral midpoint.
         TextStress = 5.0
@@ -400,6 +555,7 @@ class JournalScorer:
         EmotionSummary,
         AskedText=None,
         InputModality="text",
+        ReflectionMode="general",
     ):
         """
         Score one answer turn and store it.
@@ -446,7 +602,7 @@ class JournalScorer:
         EmotionTone = Profile["tone"]
 
         # Build simple text-based signals from the user's answer.
-        TextSignal = self.GetTextSignal(AnswerText)
+        TextSignal = self.GetTextSignal(AnswerText, ReflectionMode)
 
         # If there is no face signal, mostly trust the answer text.
         if NoSignal:
@@ -454,7 +610,7 @@ class JournalScorer:
 
         # Otherwise trust the face signal according to confidence, but keep it bounded.
         else:
-            EmotionWeight = max(0.35, min(0.75, Confidence))
+            EmotionWeight = max(0.25, min(0.60, Confidence))
 
         # The remaining weight belongs to the text signal.
         TextWeight = 1.0 - EmotionWeight
@@ -483,7 +639,10 @@ class JournalScorer:
         MismatchNote = "none"
 
         # Only consider mismatch when the face signal exists and confidence is reasonably strong.
-        if not NoSignal and Confidence >= 0.55:
+        WordCount = len(Tokenize(AnswerText))
+        StrongTextTone = abs(TextSignal["positivehits"] - TextSignal["negativehits"]) >= 2
+
+        if not NoSignal and Confidence >= 0.70 and WordCount >= 4 and StrongTextTone:
 
             # Positive text but negative face emotion is a possible mismatch.
             if TextSignal["texttone"] == "positive" and EmotionTone == "negative":
@@ -500,6 +659,7 @@ class JournalScorer:
             "questiontext": QuestionText,
             "askedtext": AskedText or QuestionText,
             "inputmodality": InputModality,
+            "reflectionmode": NormalizeMode(ReflectionMode),
             "answertext": AnswerText,
             "dominantemotion": DominantEmotion,
             "emotiontone": EmotionTone,

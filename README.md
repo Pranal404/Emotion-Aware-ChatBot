@@ -1,17 +1,17 @@
 # Emotion-Aware Structured Journaling Assistant
 
-This project is a webcam-based emotion-aware journaling assistant. It asks structured reflection questions, captures facial emotion while the user answers, supports text and voice input, computes stress/happiness/productivity scores, and exports a final journal summary.
+This project is a webcam-based emotion-aware journaling assistant. It now runs as an open-ended journal companion: the user writes or speaks freely about their day, the app captures facial emotion as a soft context signal, computes stress/happiness/productivity scores, and exports a first-person journal summary with a bullet-point To-Do Brief.
 
 ## Runtime Pipeline
 
 1. `JournalBotGUI.py` starts the desktop GUI, or `JournalAssistBot.py` starts the terminal app.
 2. `JournalSession.py` coordinates one journal session for GUI callers.
-3. `JournalFlow.py` stores GUI-safe question, follow-up, and metadata helpers.
+3. `ConversationFlow.py` stores open-ended journaling prompts, low-interruption coach rules, and emotion-pattern helpers.
 4. `EmotionTracker.py` opens the webcam and detects the user's face with YOLO.
 5. `Inference.py` loads the trained emotion checkpoint and predicts facial emotion from the cropped face.
 6. `VoiceEngine.py` optionally records user speech and transcribes it with local Whisper.
 7. `ScoreEngine.py` combines text hints and facial emotion into journal scores.
-8. `LLMClient.py` sends structured context to OpenRouter for assistant replies.
+8. `LLMClient.py` sends structured context to OpenRouter for quiet coach prompts and final summaries.
 9. `JournalExporter.py` saves the final session into `Results/sessions`.
 
 ## Repository Contents
@@ -23,6 +23,7 @@ Inference.py
 EmotionTracker.py
 JournalAssistBot.py
 JournalBotGUI.py
+ConversationFlow.py
 gui/
   theme.py
   session_page.py
@@ -87,8 +88,16 @@ python JournalBotGUI.py
 
 The GUI has two pages:
 
-- Session page: webcam preview, scrollable journal chat, typed answers, voice answers, and final results.
+- Session page: reflection mode selection, webcam preview, scrollable journal chat, typed answers, voice answers, and final results.
 - Calendar page: previous saved sessions grouped by date from `Results/sessions/*.json`.
+
+The session page asks what kind of day the user is reflecting on:
+
+- Study
+- Work
+- General
+
+The assistant uses that context to keep the journal relevant without labeling the user's identity.
 
 You can still run the original terminal version:
 
@@ -157,7 +166,7 @@ Runtime model files are expected here:
 
 ```text
 Modelweights/Yolo/yolov8n-face.pt
-Modelweights/convnextv2/checkpoints/3.pt
+Modelweights/efficientnet_b0/best.pt
 ```
 
 The app reads these paths from `config.yml`.
@@ -178,3 +187,4 @@ Generated `.json` and audio files are ignored by Git. Normal app sessions do not
 - Keep `.env` private.
 - Do not commit training datasets, generated journals, cache files, or old checkpoints.
 - If OpenRouter free model routing fails, update `openrouter.textmodel` in `config.yml`.
+- Live assistant prompts use `openrouter.chatmodel`; final journal generation uses `openrouter.summarymodel`.
