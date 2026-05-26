@@ -87,4 +87,6 @@ def BuildMetadata(InputMode, VoiceOutput, Voice, Scorer, Llm):
         "voicebackend": Voice.BackendName(),
         "emotionmode": Scorer.ModeName(),
         "textmodel": Llm.ModelName,
+        "chatmodel": getattr(Llm, "ChatModelName", Llm.ModelName),
+        "summarymodel": getattr(Llm, "SummaryModelName", Llm.ModelName),
     }

@@ -20,7 +20,7 @@ def FormatFinalResult(Event):
 
     Sections = ParseSummarySections(Summary)
     JournalEntry = BuildJournalEntry(Records, Sections, Summary)
-    Reflection = BuildReflectionSection(Sections, Summary)
+    TodoBrief = BuildTodoBriefSection(Sections, Summary)
     Today = date.today()
     TodayText = f"{Today.strftime('%B')} {Today.day}, {Today.year}"
 
@@ -33,9 +33,9 @@ def FormatFinalResult(Event):
         "",
         FormatStats(Scores),
         "",
-        "Reflection",
+        "To-Do Brief",
         "",
-        Reflection,
+        TodoBrief,
     ]
 
     return "\n".join(Lines)
@@ -112,6 +112,17 @@ def NormalizeSectionTitle(Line):
         "todayentry": "journal entry",
         "shortjournalentry": "short journal entry",
         "reflection": "reflection",
+        "emotionalpattern": "emotional pattern",
+        "emotionpattern": "emotional pattern",
+        "todobrief": "to-do brief",
+        "todo": "to-do brief",
+        "todos": "to-do brief",
+        "todolist": "to-do brief",
+        "actionbrief": "to-do brief",
+        "brief": "to-do brief",
+        "remembertomorrow": "remember tomorrow",
+        "tomorrowreminders": "remember tomorrow",
+        "thingsfortomorrow": "remember tomorrow",
         "overallreflection": "overall reflection",
         "keypatternsbydomain": "key patterns by domain",
         "emotiontextmismatches": "emotion-text mismatches",
@@ -175,6 +186,46 @@ def BuildReflectionSection(Sections, Summary):
     return CleanBulletText(Summary) or "There was not enough detail to identify a strong pattern today."
 
 
+def BuildEmotionalPatternSection(Sections, Summary):
+    """
+    Build the emotional-pattern text from the open-ended summary format.
+    """
+
+    Pattern = Sections.get("emotional pattern", "").strip()
+    if Pattern:
+        return CleanBulletText(Pattern)
+
+    return BuildReflectionSection(Sections, Summary)
+
+
+def BuildTodoBriefSection(Sections, Summary):
+    """
+    Build the To-Do Brief text from the open-ended summary format.
+    """
+
+    TodoBrief = Sections.get("to-do brief", "").strip()
+    if TodoBrief:
+        return EnsureBulletText(TodoBrief)
+
+    Reminder = Sections.get("remember tomorrow", "").strip()
+    if Reminder:
+        return EnsureBulletText(Reminder)
+
+    Suggestions = Sections.get("tomorrow suggestions", "").strip()
+    if Suggestions:
+        return EnsureBulletText(Suggestions)
+
+    return "- No specific tasks or events were captured."
+
+
+def BuildRememberTomorrowSection(Sections, Summary):
+    """
+    Backward-compatible wrapper for older callers.
+    """
+
+    return BuildTodoBriefSection(Sections, Summary)
+
+
 def BuildSavedReflection(Sections, Summary):
     """
     Build the saved reflection section for the calendar popup.
@@ -215,3 +266,25 @@ def CleanBulletText(Text):
         Lines.append(Line)
 
     return "\n".join(Lines).strip()
+
+
+def EnsureBulletText(Text):
+    """
+    Ensure each non-empty line is displayed as a bullet point.
+    """
+
+    Lines = []
+
+    for RawLine in (Text or "").splitlines():
+        Line = RawLine.strip()
+
+        if not Line:
+            continue
+
+        Line = re.sub(r"^\d+\s*[\).:-]\s*", "", Line)
+        Line = re.sub(r"^[-*]\s*", "", Line).strip()
+
+        if Line:
+            Lines.append(f"- {Line}")
+
+    return "\n".join(Lines).strip() or "- No specific tasks or events were captured."

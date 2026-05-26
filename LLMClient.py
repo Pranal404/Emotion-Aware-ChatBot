@@ -40,6 +40,7 @@ from dotenv import load_dotenv
 
 # Import `Config` because model names and secrets should not be hard-coded in this file.
 from config import Config
+from ConversationFlow import BuildEmotionPattern, ModeFocus
 
 
 # Load `.env` as soon as this file is imported, so secrets are available before the class is used.
@@ -53,7 +54,8 @@ class LLMClient:
 
     What the object stores:
     - `self.ApiKey`: the private OpenRouter API key.
-    - `self.ModelName`: the selected text model from `config.yml`.
+    - `self.ChatModelName`: the model used for live journal prompts.
+    - `self.SummaryModelName`: the model used for final journal generation.
     - `self.BaseUrl`: the OpenRouter endpoint for chat completions.
 
     Why this class exists:
@@ -63,12 +65,14 @@ class LLMClient:
     """
 
     # `__init__` is the constructor; Python runs it automatically when `LLMClient()` is created.
-    def __init__(self, ModelName=None):
+    def __init__(self, ModelName=None, ChatModelName=None, SummaryModelName=None):
         """
         Create the LLM client and read configuration.
 
         Parameters:
-        - `ModelName`: optional direct model override.
+        - `ModelName`: optional direct model override for both chat and summary.
+        - `ChatModelName`: optional direct model override for live prompts.
+        - `SummaryModelName`: optional direct model override for final summaries.
 
         How this function works:
         1. Create a `Config` object.
@@ -89,20 +93,37 @@ class LLMClient:
         # Store whichever API key was found first.
         self.ApiKey = FirstKey or SecondKey
 
-        # Read the configured model name unless a model name was directly provided.
-        self.ModelName = ModelName or ConfigObject.Get("openrouter.textmodel", "openai/gpt-4.1-mini")
+        # Keep the older single-model setting as a fallback so existing configs still work.
+        LegacyModelName = ModelName or ConfigObject.Get(
+            "openrouter.textmodel",
+            "openai/gpt-4.1-mini",
+        )
+
+        # Live prompts should be fast and cheap; final summaries can use a stronger model.
+        self.ChatModelName = ChatModelName or ConfigObject.Get(
+            "openrouter.chatmodel",
+            LegacyModelName,
+        )
+        self.SummaryModelName = SummaryModelName or ConfigObject.Get(
+            "openrouter.summarymodel",
+            LegacyModelName,
+        )
+
+        # Preserve the old attribute for metadata and legacy terminal code.
+        self.ModelName = self.SummaryModelName
 
         # Store the OpenRouter chat-completions URL.
         self.BaseUrl = "https://openrouter.ai/api/v1/chat/completions"
 
     # Define the one low-level API method used by the rest of this file.
-    def Chat(self, Messages, Temperature=0.5):
+    def Chat(self, Messages, Temperature=0.5, ModelName=None):
         """
         Send messages to OpenRouter and return the assistant text.
 
         Parameters:
         - `Messages`: a list of chat messages.
         - `Temperature`: how creative the model should be.
+        - `ModelName`: optional model override for this call.
 
         Return value:
         - A string if the API succeeds.
@@ -133,7 +154,7 @@ class LLMClient:
 
             # Build the JSON body expected by the chat-completions endpoint.
             Payload = {
-                "model": self.ModelName,
+                "model": ModelName or self.ChatModelName,
                 "messages": Messages,
                 "temperature": Temperature,
             }
@@ -216,6 +237,7 @@ class LLMClient:
                 {"role": "user", "content": UserPrompt},
             ],
             Temperature=0.5,
+            ModelName=self.ChatModelName,
         )
 
         # If the API returned usable text, return it.
@@ -232,6 +254,118 @@ class LLMClient:
 
         # Otherwise return a neutral supportive fallback.
         return "Thanks for sharing that. Noticing the pattern clearly is already a useful step for tomorrow."
+
+    def BuildJournalCoachPrompt(
+        self,
+        TurnRecord,
+        ScoreSnapshot,
+        SessionRecords,
+        ReflectionMode,
+        Intervention,
+    ):
+        """
+        Build the next open-ended journal prompt after one user entry.
+
+        The prompt is intentionally low-interruption. Most turns should only
+        acknowledge the entry and invite the user to continue. Direct follow-up
+        questions are reserved for strong signals from ConversationFlow.
+        """
+
+        RecentLines = []
+        for Index, Row in enumerate(SessionRecords[-4:], start=1):
+            RecentLines.append(
+                f"Recent turn {Index}\n"
+                f"User: {Row.get('answertext', '')}\n"
+                f"Emotion: {Row.get('dominantemotion', 'neutral')} "
+                f"({Row.get('confidence', 0):.2f})\n"
+                f"Mismatch: {Row.get('mismatchnote', 'none')}\n"
+            )
+
+        Action = Intervention.get("action", "reflect")
+        Guidance = Intervention.get("guidance", "")
+        Topic = Intervention.get("topiclabel") or Intervention.get("topic") or "none"
+
+        # Topic pivots are intentionally deterministic. If the LLM words these,
+        # it often drifts back into asking the user to deepen the same topic.
+        if Action == "ask" and Intervention.get("reason") == "topic_broadening":
+            return self.BuildTopicPivotPrompt(Intervention)
+
+        SystemPrompt = (
+            "You are a calm open-ended journal companion, like a smart journal book with light coaching. "
+            "The user is writing about their day. "
+            "Do not interview them. Do not ask frequent questions. "
+            "When a topic pivot is requested, gently broaden the conversation instead of staying on the same emotional topic. "
+            "Use facial emotion only as a soft pacing cue, never as certain truth, and do not mention webcam or facial recognition. "
+            "If action is reflect, reply in 1 to 2 short sentences and invite the user to keep writing without a question mark. "
+            "If action is ask, ask exactly one gentle question in 1 sentence. "
+            "Do not diagnose mental health conditions."
+        )
+
+        UserPrompt = (
+            f"Reflection mode: {ReflectionMode}\n"
+            f"Mode focus: {ModeFocus(ReflectionMode)}\n"
+            f"Latest user entry: {TurnRecord['answertext']}\n"
+            f"Detected facial emotion: {TurnRecord['dominantemotion']}\n"
+            f"Emotion confidence: {TurnRecord['confidence']:.2f}\n"
+            f"Emotion tone: {TurnRecord['emotiontone']}\n"
+            f"Text tone: {TurnRecord['texttone']}\n"
+            f"Mismatch note: {TurnRecord['mismatchnote']}\n"
+            f"Current stress: {ScoreSnapshot['stress']:.1f}/10\n"
+            f"Current happiness: {ScoreSnapshot['happiness']:.1f}/10\n"
+            f"Current productivity: {ScoreSnapshot['productivity']:.1f}/10\n"
+            f"Action: {Action}\n"
+            f"Requested topic: {Topic}\n"
+            f"Guidance: {Guidance}\n\n"
+            "Recent context:\n"
+            + ("\n".join(RecentLines) if RecentLines else "No earlier turns yet.")
+        )
+
+        Response = self.Chat(
+            [
+                {"role": "system", "content": SystemPrompt},
+                {"role": "user", "content": UserPrompt},
+            ],
+            Temperature=0.45,
+            ModelName=self.ChatModelName,
+        )
+
+        if Response:
+            return Response
+
+        if Action == "ask":
+            if Intervention.get("reason") == "very_short_entry":
+                return "Add one concrete detail from that moment so it has a place in the journal."
+            if Intervention.get("reason") == "strong_text_face_mismatch":
+                return "If there is more underneath that than the words captured, you can put that part here too."
+            return "What is one part of this that needs attention tomorrow?"
+
+        if TurnRecord["dominantemotion"] in {"sad", "fear", "anger", "disgust", "contempt"}:
+            return "I have that. You do not need to organize it perfectly; keep writing the plain version of what happened."
+
+        if TurnRecord["dominantemotion"] in {"happy", "surprise"}:
+            return "That sounds like a moment worth keeping. Keep going if there is more from today you want to add."
+
+        return "I have that. Keep going if there is more from today you want to add, or type finish when the entry feels complete."
+
+    def BuildTopicPivotPrompt(self, Intervention):
+        """
+        Return a fixed broadening prompt for profile-aware topic rotation.
+        """
+
+        TopicKey = Intervention.get("topic")
+        if TopicKey == "tomorrow_reminders":
+            return "Before we wrap this part, is there anything you want included in your To-Do Brief?"
+        if TopicKey == "positive_moment":
+            return "Was there one good or encouraging part of today that you do not want to overlook?"
+        if TopicKey == "people":
+            return "Is there anyone from today you want to remember, respond to, or follow up with?"
+        if TopicKey in {"energy", "routine_or_energy"}:
+            return "What would make your energy or routine a little easier tomorrow?"
+        if TopicKey == "blockers_or_wins":
+            return "Was there one work win or blocker from today that should be captured?"
+        if TopicKey == "work_life_boundary":
+            return "What would help you leave work in a better place tomorrow?"
+        return "Is there another part of your day worth capturing before we turn this into a journal?"
 
     # Define the method that builds one follow-up question.
     def BuildFollowUpQuestion(self, TurnRecord, ScoreSnapshot):
@@ -306,19 +440,24 @@ class LLMClient:
                 f"Mismatch: {Row['mismatchnote']}\n"
             )
 
+        EmotionPattern = BuildEmotionPattern(SessionRecords)
+
         # Build the system prompt that tells the model exactly what sections to output.
         SystemPrompt = (
             "You are an emotion-aware structured journaling assistant. "
             "Use the transcript only as source material. "
             "Do not copy the user's answers word-for-word. "
             "Write the journal entry in natural first person, as if the user wrote it privately. "
-            "The reflection should be separate from the journal entry and should not repeat the same wording. "
             "Use facial-emotion cues softly, never as certain truth. "
+            "Extract concrete tasks, events, follow-ups, and useful reminders when they appear. "
+            "Use the emotion pattern only to shape tone inside the journal entry; do not output a separate emotion section. "
             "Keep the total response concise and emotionally grounded. "
-            "Do not use Markdown, bold text, bullets, or asterisks. "
+            "Do not use Markdown, bold text, or asterisks. "
+            "The To-Do Brief section must be bullet points using '- '. "
+            "If there are no concrete tasks, include one or two useful next-step bullets. "
             "Output exactly these sections:\n"
             "1. Journal entry\n"
-            "2. Reflection"
+            "2. To-Do Brief"
         )
 
         # Build the user prompt by joining transcript text and final scores.
@@ -332,6 +471,7 @@ class LLMClient:
             + f"- overall day: {FinalScores['overallday']:.1f}/10\n"
             + f"- dominant emotion: {FinalScores['dominantemotion']}\n"
             + f"- mismatch count: {FinalScores['mismatchcount']}\n"
+            + f"\nEmotion pattern helper:\n{EmotionPattern}\n"
         )
 
         # Ask OpenRouter for the final summary.
@@ -341,6 +481,7 @@ class LLMClient:
                 {"role": "user", "content": UserPrompt},
             ],
             Temperature=0.5,
+            ModelName=self.SummaryModelName,
         )
 
         # If the API returned a final summary, use it.
@@ -352,9 +493,8 @@ class LLMClient:
             "1. Journal entry\n"
             "Today gave me a chance to pause and notice what was happening beneath the surface. "
             "Some parts of the day felt heavier than others, but writing it down helped me see the day with more clarity.\n\n"
-            "2. Reflection\n"
-            f"The overall quality of the day was {FinalScores['overallday']:.1f}/10. "
-            f"Stress was {FinalScores['stress']:.1f}/10, happiness was {FinalScores['happiness']:.1f}/10, "
-            f"and productivity was {FinalScores['productivity']:.1f}/10. "
-            "The useful next step is to notice what raised or lowered those scores and carry one small lesson forward."
+            "2. To-Do Brief\n"
+            "- Carry forward one small next step from the parts of the day that felt unfinished.\n"
+            "- Notice what raised or lowered stress, happiness, and productivity.\n"
+            "- Give the most important task a clear first action."
         )

@@ -13,7 +13,7 @@ import customtkinter as ctk
 from JournalHistory import JournalHistory
 from gui.summary_format import (
     BuildSavedJournalEntry,
-    BuildSavedReflection,
+    BuildTodoBriefSection,
     FormatStats,
     ParseSummarySections,
 )
@@ -279,7 +279,7 @@ class HistoryPage(ctk.CTkFrame):
         Summary = Session.get("finalsummary", "") or "No summary stored."
         Sections = ParseSummarySections(Summary)
         JournalEntry = BuildSavedJournalEntry(Sections, Summary)
-        Reflection = BuildSavedReflection(Sections, Summary)
+        TodoBrief = BuildTodoBriefSection(Sections, Summary)
         CreatedTime = Session.get("createddatetime").strftime("%I:%M %p").lstrip("0")
         TitleText = (
             f"Journal entry {Index} | {CreatedTime}"
@@ -326,22 +326,22 @@ class HistoryPage(ctk.CTkFrame):
         )
         StatsLabel.grid(row=4, column=0, padx=12, pady=(0, 10), sticky="w")
 
-        ReflectionTitle = ctk.CTkLabel(
+        ReminderTitle = ctk.CTkLabel(
             Card,
-            text="Reflection",
+            text="To-Do Brief",
             font=ctk.CTkFont(size=15, weight="bold"),
             text_color=Theme["ink"],
         )
-        ReflectionTitle.grid(row=5, column=0, padx=12, pady=(4, 2), sticky="w")
+        ReminderTitle.grid(row=5, column=0, padx=12, pady=(4, 2), sticky="w")
 
-        ReflectionLabel = ctk.CTkLabel(
+        ReminderLabel = ctk.CTkLabel(
             Card,
-            text=Reflection,
+            text=TodoBrief,
             wraplength=820,
             justify="left",
             text_color=Theme["ink"],
         )
-        ReflectionLabel.grid(row=6, column=0, padx=12, pady=(0, 12), sticky="w")
+        ReminderLabel.grid(row=6, column=0, padx=12, pady=(0, 12), sticky="w")
 
     def PreviousMonth(self):
         """

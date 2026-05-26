@@ -6,6 +6,7 @@ session lifecycle buttons. Keep formatting-only code in summary_format.py.
 """
 
 import threading
+import tkinter
 
 import cv2
 from PIL import Image
@@ -37,8 +38,10 @@ class SessionPage(ctk.CTkFrame):
         self.PreviewImage = None
         self.IsBusy = False
         self.PreviewLoopStarted = False
+        self.PreviewAfterId = None
 
         self.ModeVar = ctk.StringVar(value="text")
+        self.ReflectionVar = ctk.StringVar(value="General")
         self.VoiceOutputVar = ctk.IntVar(value=0)
 
         self.BuildLayout()
@@ -76,12 +79,28 @@ class SessionPage(ctk.CTkFrame):
         Controls = ctk.CTkFrame(Header, fg_color="transparent")
         Controls.grid(row=0, column=1, padx=18, pady=10, sticky="e")
 
+        self.ReflectionControl = ctk.CTkSegmentedButton(
+            Controls,
+            values=["Study", "Work", "General"],
+            variable=self.ReflectionVar,
+            width=230,
+            fg_color=Theme["panel_alt"],
+            selected_color=Theme["accent"],
+            selected_hover_color=Theme["button_hover"],
+            unselected_color=Theme["panel_alt"],
+            unselected_hover_color=Theme["border"],
+            text_color=Theme["ink"],
+            font=ctk.CTkFont(family="Verdana", size=16, weight="bold"),
+        )
+        self.ReflectionControl.grid(row=0, column=0, padx=(0, 10))
+
         # Buttons for input controls --> Text, voice or hybrid
 
         self.ModeControl = ctk.CTkSegmentedButton(
             Controls,
             values=["text", "voice", "hybrid"],
             variable=self.ModeVar,
+            width=220,
             fg_color=Theme["panel_alt"],
             selected_color=Theme["accent"],
             selected_hover_color=Theme["button_hover"],
@@ -90,13 +109,13 @@ class SessionPage(ctk.CTkFrame):
             text_color=Theme["ink"],
             font=ctk.CTkFont(family="Verdana", size=18, weight="bold"),
         )
-        self.ModeControl.grid(row=0, column=0, padx=(0, 10))
+        self.ModeControl.grid(row=0, column=1, padx=(0, 10))
 
         # Voice option
 
         self.VoiceSwitch = ctk.CTkSwitch(
             Controls,
-            text="VoiceOver",
+            text="Voice",
             variable=self.VoiceOutputVar,
             text_color=Theme["button_text"],
             button_color=Theme["button_text"],
@@ -104,7 +123,7 @@ class SessionPage(ctk.CTkFrame):
             progress_color=Theme["accent"],
             font=ctk.CTkFont(family="Verdana", size=18, weight="bold"),
         )
-        self.VoiceSwitch.grid(row=0, column=1, padx=(0, 10))
+        self.VoiceSwitch.grid(row=0, column=2, padx=(0, 10))
 
         # Start session button
 
@@ -115,7 +134,7 @@ class SessionPage(ctk.CTkFrame):
             command=self.StartSession,
             **StartButtonStyle,
         )
-        self.StartButton.grid(row=0, column=2, padx=(0, 10))
+        self.StartButton.grid(row=0, column=3, padx=(0, 10))
 
         self.FinishButton = ctk.CTkButton(
             Controls,
@@ -125,7 +144,7 @@ class SessionPage(ctk.CTkFrame):
             state="disabled",
             **FinishButtonStyle,
         )
-        self.FinishButton.grid(row=0, column=3, padx=(0, 10))
+        self.FinishButton.grid(row=0, column=4, padx=(0, 10))
 
         self.HistoryButton = ctk.CTkButton(
             Controls,
@@ -134,7 +153,7 @@ class SessionPage(ctk.CTkFrame):
             command=self.App.ShowHistoryPage,
             **JournalButtonStyle,
         )
-        self.HistoryButton.grid(row=0, column=4)
+        self.HistoryButton.grid(row=0, column=5)
 
         Main = ctk.CTkFrame(self, corner_radius=0, fg_color=Theme["app_bg"])
         Main.grid(row=1, column=0, sticky="nsew")
@@ -254,7 +273,7 @@ class SessionPage(ctk.CTkFrame):
 
         self.AddMessage(
             "Assistant",
-            "Start a session when you are ready. I will ask structured journal questions and save the final reflection.",
+            "Start a session when you are ready. Write freely about your day, and type finish when the entry feels complete.",
         )
 
     def OnResize(self, Event):
@@ -365,12 +384,14 @@ class SessionPage(ctk.CTkFrame):
 
         self.SetResultText("Results will appear here after the session ends.")
         self.StartButton.configure(text="Start session")
+        self.ReflectionControl.configure(state="disabled")
         self.ModeControl.configure(state="disabled")
         self.VoiceSwitch.configure(state="disabled")
         self.SetBusy(True, "starting models and webcam")
 
         InputMode = self.ModeVar.get()
         VoiceOutput = bool(self.VoiceOutputVar.get())
+        ReflectionMode = self.ReflectionVar.get()
 
         def Worker():
             try:
@@ -378,6 +399,7 @@ class SessionPage(ctk.CTkFrame):
                     InputMode=InputMode,
                     VoiceOutput=VoiceOutput,
                     WebcamDisplay=False,
+                    ReflectionMode=ReflectionMode,
                 )
                 Event = Session.Start()
                 self.after(0, lambda: self.OnSessionStarted(Session, Event))
@@ -492,13 +514,11 @@ class SessionPage(ctk.CTkFrame):
         EventType = Event.get("type")
 
         if EventType == "question":
-            Prefix = "Follow-up" if Event.get("isfollowup") else "Question"
+            Prefix = Event.get("promptlabel") or ("Follow-up" if Event.get("isfollowup") else "Journal")
             QuestionText = Event.get("question", "")
-            self.ProgressLabel.configure(
-                text=f"Question: {Event.get('questionindex', '-')}/{Event.get('totalquestions', '-')}"
-            )
+            self.ProgressLabel.configure(text=f"Entry: {Event.get('questionindex', '-')}")
             self.AddMessage("Assistant", f"{Prefix}: {QuestionText}")
-            self.SetBusy(False, "waiting for your answer")
+            self.SetBusy(False, "waiting for your journal entry")
             return
 
         if EventType == "finished":
@@ -537,10 +557,12 @@ class SessionPage(ctk.CTkFrame):
         self.SetInputEnabled(False)
         self.FinishButton.configure(state="disabled")
         self.StartButton.configure(text="Start session")
+        self.ReflectionControl.configure(state="normal")
         self.ModeControl.configure(state="normal")
         self.VoiceSwitch.configure(state="normal")
 
         # Added logic to hide the camera feed after session finishes.
+        self.StopPreviewLoop()
         self.PreviewLabel.configure(image=None, text="Webcam preview stopped.")
         self.PreviewImage = None
 
@@ -565,7 +587,12 @@ class SessionPage(ctk.CTkFrame):
         Refresh embedded webcam preview and live emotion labels.
         """
 
-        if self.Session:
+        if not self.Session or self.Session.Finished:
+            self.PreviewLoopStarted = False
+            self.PreviewAfterId = None
+            return
+
+        try:
             Frame = self.Session.GetPreviewFrame()
             if Frame is not None:
                 Frame = cv2.cvtColor(Frame, cv2.COLOR_BGR2RGB)
@@ -584,8 +611,26 @@ class SessionPage(ctk.CTkFrame):
                 FaceDetected = "yes" if Emotion.get("facedetected") else "no"
                 self.EmotionLabel.configure(text=f"Emotion: {Stable} ({Confidence:.2f})")
                 self.FaceLabel.configure(text=f"Face detected: {FaceDetected}")
+        except tkinter.TclError:
+            self.PreviewLoopStarted = False
+            self.PreviewAfterId = None
+            return
 
-        self.after(150, self.UpdatePreview)
+        self.PreviewAfterId = self.after(150, self.UpdatePreview)
+
+    def StopPreviewLoop(self):
+        """
+        Cancel any queued webcam-preview refresh.
+        """
+
+        if self.PreviewAfterId is not None:
+            try:
+                self.after_cancel(self.PreviewAfterId)
+            except tkinter.TclError:
+                pass
+
+        self.PreviewAfterId = None
+        self.PreviewLoopStarted = False
 
     def OnBackgroundError(self, Message):
         """
@@ -594,6 +639,7 @@ class SessionPage(ctk.CTkFrame):
 
         self.SetBusy(False, "error")
         if not self.Session or self.Session.Finished:
+            self.ReflectionControl.configure(state="normal")
             self.ModeControl.configure(state="normal")
             self.VoiceSwitch.configure(state="normal")
         self.AddMessage("Assistant", f"Something went wrong: {Message}")
@@ -605,3 +651,4 @@ class SessionPage(ctk.CTkFrame):
 
         if self.Session and not self.Session.Finished:
             self.Session.Stop()
+        self.StopPreviewLoop()
