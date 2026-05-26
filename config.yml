@@ -20,7 +20,7 @@ scoring:
   mode: ekman
 
 emotion:
-  checkpointpath: Modelweights/convnextv2tiny/best.pt
+  checkpointpath: Modelweights/convnextv2_tiny/best.pt
   yoloweightspath: Modelweights/Yolo/yolov8n-face.pt
   cameraindex: 0
   display: true
