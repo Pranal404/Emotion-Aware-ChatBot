@@ -19,6 +19,7 @@ from ConversationFlow import (
 from EmotionTracker import EmotionTracker
 from JournalFlow import BuildMetadata
 from JournalExporter import JournalExporter
+from LiveEvaluation import LiveEvaluation
 from LLMClient import LLMClient
 from ScoreEngine import JournalScorer
 from VoiceEngine import VoiceEngine
@@ -35,17 +36,20 @@ class JournalSession:
         VoiceOutput=False,
         WebcamDisplay=False,
         ReflectionMode="general",
+        LiveEvaluationEnabled=False,
     ):
         self.InputMode = InputMode
         self.VoiceOutput = VoiceOutput
         self.WebcamDisplay = WebcamDisplay
         self.ReflectionMode = NormalizeReflectionMode(ReflectionMode)
+        self.LiveEvaluationEnabled = LiveEvaluationEnabled
 
         self.Voice = None
         self.Tracker = None
         self.Scorer = None
         self.Llm = None
         self.Exporter = None
+        self.LiveEvaluator = None
 
         self.SessionRecords = []
         self.Metadata = {}
@@ -84,6 +88,12 @@ class JournalSession:
         )
         self.Metadata["reflectionmode"] = self.ReflectionMode
         self.Metadata["reflectionlabel"] = ModeLabel(self.ReflectionMode)
+        if self.LiveEvaluationEnabled:
+            self.LiveEvaluator = LiveEvaluation(
+                Metadata=self.Metadata,
+                EmotionModelPath=self.Tracker.CheckpointPath,
+                LlmModelName=getattr(self.Llm, "ChatModelName", getattr(self.Llm, "ModelName", "")),
+            )
 
         self.Tracker.Start()
         time.sleep(1.0)
@@ -133,6 +143,8 @@ class JournalSession:
 
         self.SpeakAsync(Question["askedtext"])
         self.Tracker.CaptureBegin(Question["key"])
+        if self.LiveEvaluator is not None:
+            self.LiveEvaluator.RecordQuestion(Question)
 
         return {
             "type": "question",
@@ -201,6 +213,7 @@ class JournalSession:
         else:
             self.TurnsSinceQuestion += 1
 
+        LlmStartedAt = time.perf_counter()
         AssistantReply = self.Llm.BuildJournalCoachPrompt(
             TurnRecord,
             CurrentScores,
@@ -208,11 +221,19 @@ class JournalSession:
             self.ReflectionMode,
             Intervention,
         )
+        LlmSeconds = time.perf_counter() - LlmStartedAt
         TurnRecord["assistantreply"] = AssistantReply
         TurnRecord["nextaction"] = Intervention.get("action", "reflect")
         TurnRecord["nextreason"] = Intervention.get("reason", "open_journal_space")
         TurnRecord["nexttopic"] = Intervention.get("topic")
         self.SessionRecords.append(TurnRecord)
+        if self.LiveEvaluator is not None:
+            self.LiveEvaluator.RecordTurn(
+                TurnRecord=TurnRecord,
+                CurrentScores=CurrentScores,
+                AssistantReply=AssistantReply,
+                LlmSeconds=LlmSeconds,
+            )
 
         self.ActiveQuestion = None
         NextEvent = self.PrepareNextPrompt(AssistantReply, Intervention)
@@ -232,7 +253,12 @@ class JournalSession:
 
         if self.Voice is None:
             return ""
-        return self.Voice.Listen()
+        StartedAt = time.perf_counter()
+        Transcript = self.Voice.Listen()
+        DurationSec = time.perf_counter() - StartedAt
+        if self.LiveEvaluator is not None:
+            self.LiveEvaluator.RecordVoice(Transcript, DurationSec)
+        return Transcript
 
     def SpeakAsync(self, Text):
         """
@@ -278,9 +304,13 @@ class JournalSession:
                 FinalSummary=self.FinalSummary,
                 Metadata=self.Metadata,
             )
+            if self.LiveEvaluator is not None:
+                self.LiveEvaluator.SetFinalData(self.FinalScores, self.ExportPaths)
         else:
             self.FinalSummary = "No journal entries were recorded for this session."
             self.ExportPaths = {}
+            if self.LiveEvaluator is not None:
+                self.LiveEvaluator.SetFinalData(self.FinalScores, self.ExportPaths)
 
         self.Stop()
         return self.BuildFinishedEvent()
@@ -297,7 +327,21 @@ class JournalSession:
             "finalsummary": self.FinalSummary,
             "paths": dict(self.ExportPaths),
             "metadata": dict(self.Metadata),
+            "liveevaluationenabled": self.LiveEvaluator is not None,
         }
+
+    def SaveLiveEvaluationFeedback(self, UserRating=None, UserNotes=""):
+        """
+        Save live-evaluation feedback after the GUI asks the user.
+        """
+
+        if self.LiveEvaluator is None:
+            return ""
+        SavedPath = self.LiveEvaluator.Save(
+            UserRating=UserRating,
+            UserNotes=UserNotes,
+        )
+        return SavedPath
 
     def Stop(self):
         """

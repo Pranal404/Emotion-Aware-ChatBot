@@ -1,0 +1,38 @@
+[
+  {
+    "modelname": "convnext-pico-original-best",
+    "epoch": 28,
+    "trainaccuracy": 0.9717818533485304,
+    "testaccuracy": 0.7931034482758621
+  },
+  {
+    "modelname": "convnext-pico-80-20-best",
+    "epoch": 22,
+    "trainaccuracy": 0.918793900976529,
+    "testaccuracy": 0.6899091999314716
+  },
+  {
+    "modelname": "convnext-pico-80-20-freeze-best",
+    "epoch": 45,
+    "trainaccuracy": 0.9962309405516533,
+    "testaccuracy": 0.7270858317628919
+  },
+  {
+    "modelname": "convnextv2-tiny-best",
+    "epoch": 16,
+    "trainaccuracy": 0.9823309067778642,
+    "testaccuracy": 0.9655172413793104
+  },
+  {
+    "modelname": "efficientnet-b0-best",
+    "epoch": 20,
+    "trainaccuracy": 0.9820835394727543,
+    "testaccuracy": 0.9698275862068966
+  },
+  {
+    "modelname": "resnet18-best",
+    "epoch": 96,
+    "trainaccuracy": 0.9645911371828397,
+    "testaccuracy": 0.9655172413793104
+  }
+]

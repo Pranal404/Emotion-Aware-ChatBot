@@ -70,6 +70,7 @@ def ParseSummarySections(Summary):
     Sections = {}
     CurrentTitle = None
     CurrentLines = []
+    PreambleLines = []
 
     for RawLine in (Summary or "").splitlines():
         Line = RawLine.strip()
@@ -78,14 +79,24 @@ def ParseSummarySections(Summary):
         if Title:
             if CurrentTitle:
                 Sections[CurrentTitle] = "\n".join(CurrentLines).strip()
+            elif PreambleLines and Title != "journal entry":
+                PreambleText = "\n".join(PreambleLines).strip()
+                if PreambleText:
+                    Sections["journal entry"] = PreambleText
 
             CurrentTitle = Title
             CurrentLines = []
         elif CurrentTitle:
             CurrentLines.append(RawLine)
+        else:
+            PreambleLines.append(RawLine)
 
     if CurrentTitle:
         Sections[CurrentTitle] = "\n".join(CurrentLines).strip()
+    elif PreambleLines:
+        PreambleText = "\n".join(PreambleLines).strip()
+        if PreambleText:
+            Sections["journal entry"] = PreambleText
 
     return Sections
 

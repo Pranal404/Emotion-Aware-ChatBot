@@ -1,0 +1,7 @@
+modelname,modelpath,totalimages,macrof1,averagelatencysec,fps
+resnet18-best,Modelweights/resnet18weights/best.pt,5837,0.9706975243150783,0.0030070642759908025,332.5502577328542
+convnext-pico-original-best,Modelweights/convnextv2/checkpoints/best.pt,5837,0.9833830927932437,0.0037601420263512052,265.94740118643534
+efficientnet-b0-best,Modelweights/efficientnetb0 weights/best.pt,5837,0.975570566148659,0.004146216435489152,241.1837431930937
+convnextv2-tiny-best,Modelweights/convnextv2tiny/best.pt,5837,0.973100856687261,0.00814383737825695,122.7922358407939
+convnext-pico-80-20-freeze-best,Modelweights/convnextv2/checkpoints80-20freeze/best.pt,5837,0.695989500237498,0.0038274586546195575,261.269967944147
+convnext-pico-80-20-best,Modelweights/convnextv2/checkpoints80-20/best.pt,5837,0.6584911415448912,0.003773598657218521,264.9990343003485

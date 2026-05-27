@@ -43,6 +43,8 @@ class SessionPage(ctk.CTkFrame):
         self.ModeVar = ctk.StringVar(value="text")
         self.ReflectionVar = ctk.StringVar(value="General")
         self.VoiceOutputVar = ctk.IntVar(value=0)
+        self.LiveEvaluationVar = ctk.IntVar(value=0)
+        self.LiveFeedbackAsked = False
 
         self.BuildLayout()
         self.SetInputEnabled(False)
@@ -245,6 +247,18 @@ class SessionPage(ctk.CTkFrame):
         self.FaceLabel = ctk.CTkLabel(Side, text="Face detected: -", anchor="w", text_color=Theme["ink"], font=ctk.CTkFont(size=18))
         self.FaceLabel.grid(row=4, column=0, padx=14, pady=2, sticky="ew")
 
+        self.LiveEvaluationSwitch = ctk.CTkSwitch(
+            Side,
+            text="Evaluate LLM",
+            variable=self.LiveEvaluationVar,
+            text_color=Theme["ink"],
+            button_color=Theme["button"],
+            button_hover_color=Theme["button_hover"],
+            progress_color=Theme["accent"],
+            font=ctk.CTkFont(size=18, weight="bold"),
+        )
+        self.LiveEvaluationSwitch.grid(row=5, column=0, padx=14, pady=(8, 2), sticky="w")
+
         self.ResultTitle = ctk.CTkLabel(
             Side,
             text="Session result",
@@ -252,7 +266,7 @@ class SessionPage(ctk.CTkFrame):
             anchor="w",
             text_color=Theme["ink"],
         )
-        self.ResultTitle.grid(row=5, column=0, padx=14, pady=(18, 4), sticky="ew")
+        self.ResultTitle.grid(row=6, column=0, padx=14, pady=(18, 4), sticky="ew")
 
         self.ResultBox = ctk.CTkTextbox(
             Side,
@@ -267,8 +281,8 @@ class SessionPage(ctk.CTkFrame):
                 size=18
             ),
         )
-        self.ResultBox.grid(row=6, column=0, padx=14, pady=(0, 14), sticky="nsew")
-        Side.grid_rowconfigure(6, weight=1)
+        self.ResultBox.grid(row=7, column=0, padx=14, pady=(0, 14), sticky="nsew")
+        Side.grid_rowconfigure(7, weight=1)
         self.SetResultText("Results will appear here after the session ends.")
 
         self.AddMessage(
@@ -387,11 +401,14 @@ class SessionPage(ctk.CTkFrame):
         self.ReflectionControl.configure(state="disabled")
         self.ModeControl.configure(state="disabled")
         self.VoiceSwitch.configure(state="disabled")
+        self.LiveEvaluationSwitch.configure(state="disabled")
         self.SetBusy(True, "starting models and webcam")
 
         InputMode = self.ModeVar.get()
         VoiceOutput = bool(self.VoiceOutputVar.get())
         ReflectionMode = self.ReflectionVar.get()
+        LiveEvaluationEnabled = bool(self.LiveEvaluationVar.get())
+        self.LiveFeedbackAsked = False
 
         self.StopPreviewLoop()
         self.PreviewLoopStarted = True
@@ -404,6 +421,7 @@ class SessionPage(ctk.CTkFrame):
                     VoiceOutput=VoiceOutput,
                     WebcamDisplay=False,
                     ReflectionMode=ReflectionMode,
+                    LiveEvaluationEnabled=LiveEvaluationEnabled,
                 )
                 Event = Session.Start()
                 self.after(0, lambda: self.OnSessionStarted(Session, Event))
@@ -567,6 +585,7 @@ class SessionPage(ctk.CTkFrame):
         self.ReflectionControl.configure(state="normal")
         self.ModeControl.configure(state="normal")
         self.VoiceSwitch.configure(state="normal")
+        self.LiveEvaluationSwitch.configure(state="normal")
 
         # Added logic to hide the camera feed after session finishes.
         self.StopPreviewLoop()
@@ -578,6 +597,100 @@ class SessionPage(ctk.CTkFrame):
 
         self.AddMessage("Assistant", "Session complete. Your final reflection is ready on the right.")
         self.App.HistoryPage.Refresh()
+        if Event.get("liveevaluationenabled") and not self.LiveFeedbackAsked:
+            self.LiveFeedbackAsked = True
+            self.OpenLiveEvaluationDialog()
+
+    def OpenLiveEvaluationDialog(self):
+        """
+        Ask for a simple live-evaluation rating and notes.
+        """
+
+        Dialog = ctk.CTkToplevel(self)
+        Dialog.title("Live Evaluation")
+        Dialog.geometry("520x360")
+        Dialog.transient(self.winfo_toplevel())
+        Dialog.grab_set()
+        Dialog.configure(fg_color=Theme["app_bg"])
+        Dialog.grid_columnconfigure(0, weight=1)
+        Dialog.grid_rowconfigure(3, weight=1)
+
+        Title = ctk.CTkLabel(
+            Dialog,
+            text="Rate this LLM session",
+            font=ctk.CTkFont(size=22, weight="bold"),
+            text_color=Theme["ink"],
+        )
+        Title.grid(row=0, column=0, padx=18, pady=(18, 8), sticky="w")
+
+        HelpText = ctk.CTkLabel(
+            Dialog,
+            text="This saves live LLM evaluation evidence. Use 1 = poor and 5 = excellent.",
+            wraplength=470,
+            justify="left",
+            text_color=Theme["muted_ink"],
+        )
+        HelpText.grid(row=1, column=0, padx=18, pady=(0, 12), sticky="w")
+
+        RatingVar = ctk.StringVar(value="4")
+        RatingControl = ctk.CTkSegmentedButton(
+            Dialog,
+            values=["1", "2", "3", "4", "5"],
+            variable=RatingVar,
+            fg_color=Theme["panel_alt"],
+            selected_color=Theme["accent"],
+            selected_hover_color=Theme["button_hover"],
+            unselected_color=Theme["panel_alt"],
+            unselected_hover_color=Theme["border"],
+            text_color=Theme["ink"],
+        )
+        RatingControl.grid(row=2, column=0, padx=18, pady=(0, 12), sticky="ew")
+
+        NotesBox = ctk.CTkTextbox(
+            Dialog,
+            wrap="word",
+            fg_color=Theme["input_bg"],
+            border_color=Theme["border"],
+            border_width=1,
+            text_color=Theme["ink"],
+        )
+        NotesBox.grid(row=3, column=0, padx=18, pady=(0, 12), sticky="nsew")
+        NotesBox.insert("1.0", "Notes, issues, or observations...")
+
+        ButtonRow = ctk.CTkFrame(Dialog, fg_color="transparent")
+        ButtonRow.grid(row=4, column=0, padx=18, pady=(0, 18), sticky="e")
+
+        def SaveFeedback():
+            RatingText = RatingVar.get().strip()
+            UserRating = int(RatingText) if RatingText else None
+            UserNotes = NotesBox.get("1.0", "end").strip()
+            if UserNotes == "Notes, issues, or observations...":
+                UserNotes = ""
+            SavedPath = ""
+            if self.Session is not None:
+                SavedPath = self.Session.SaveLiveEvaluationFeedback(
+                    UserRating=UserRating,
+                    UserNotes=UserNotes,
+                )
+            if SavedPath:
+                self.AddMessage("Assistant", f"Live evaluation saved to: {SavedPath}")
+            Dialog.destroy()
+
+        SaveButton = ctk.CTkButton(
+            ButtonRow,
+            text="Save evaluation",
+            command=SaveFeedback,
+            **PrimaryButtonStyle,
+        )
+        SaveButton.grid(row=0, column=0, padx=(0, 8))
+
+        SkipButton = ctk.CTkButton(
+            ButtonRow,
+            text="Skip",
+            command=Dialog.destroy,
+            **QuietButtonStyle,
+        )
+        SkipButton.grid(row=0, column=1)
 
     def SetResultText(self, Text):
         """
@@ -652,6 +765,7 @@ class SessionPage(ctk.CTkFrame):
             self.ReflectionControl.configure(state="normal")
             self.ModeControl.configure(state="normal")
             self.VoiceSwitch.configure(state="normal")
+            self.LiveEvaluationSwitch.configure(state="normal")
         self.AddMessage("Assistant", f"Something went wrong: {Message}")
 
     def StopSession(self):
