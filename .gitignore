@@ -35,3 +35,6 @@ Modelweights/
 .DS_Store
 .vscode/
 .idea/
+
+Affectnet-HQ + RAF-DB Dataset/
+emotion_recognition_CNN/
