@@ -29,11 +29,11 @@ def FormatFinalResult(Event):
         "",
         JournalEntry,
         "",
-        "Stats",
+        "Stats:",
         "",
         FormatStats(Scores),
         "",
-        "To-Do Brief",
+        "To-Do Brief:",
         "",
         TodoBrief,
     ]
