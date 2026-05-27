@@ -393,6 +393,10 @@ class SessionPage(ctk.CTkFrame):
         VoiceOutput = bool(self.VoiceOutputVar.get())
         ReflectionMode = self.ReflectionVar.get()
 
+        self.StopPreviewLoop()
+        self.PreviewLoopStarted = True
+        self.UpdatePreview()
+
         def Worker():
             try:
                 Session = JournalSession(
@@ -415,13 +419,16 @@ class SessionPage(ctk.CTkFrame):
         """
 
         self.Session = Session
+
         self.FinishButton.configure(state="normal")
         self.SetBusy(False, "session running")
         self.AddMessage("Assistant", "Session started. Webcam emotion tracking is active.")
         self.HandleSessionEvent(Event)
-        if not self.PreviewLoopStarted:
-            self.PreviewLoopStarted = True
-            self.UpdatePreview()
+
+        # Start webcam preview
+        self.StopPreviewLoop()
+        self.PreviewLoopStarted = True
+        self.UpdatePreview()
 
     def SubmitTypedAnswer(self):
         """
@@ -563,8 +570,8 @@ class SessionPage(ctk.CTkFrame):
 
         # Added logic to hide the camera feed after session finishes.
         self.StopPreviewLoop()
-        self.PreviewLabel.configure(image=None, text="Webcam preview stopped.")
         self.PreviewImage = None
+        self.PreviewLabel.configure(image="", text="Webcam preview stopped.")
 
         SummaryText = FormatFinalResult(Event)
         self.SetResultText(SummaryText)
@@ -595,6 +602,9 @@ class SessionPage(ctk.CTkFrame):
         try:
             Frame = self.Session.GetPreviewFrame()
             if Frame is not None:
+
+                self.PreviewLabel.configure(text="")
+
                 Frame = cv2.cvtColor(Frame, cv2.COLOR_BGR2RGB)
                 ImageObject = Image.fromarray(Frame).resize((360, 240))
                 self.PreviewImage = ctk.CTkImage(
