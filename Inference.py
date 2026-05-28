@@ -54,7 +54,7 @@ ClassNames = [
 ]
 
 # Store the ConvNeXt model name used in training.
-ModelName = "timm/convnextv2_pico.fcmae_ft_in1k"
+ModelName = "timm/convnextv2_tiny.fcmae_ft_in1k"
 
 # Store the image size expected by the classifier.
 ImageSize = 224
