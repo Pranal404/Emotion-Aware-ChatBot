@@ -46,6 +46,8 @@ class SessionPage(ctk.CTkFrame):
         self.LiveEvaluationVar = ctk.IntVar(value=0)
         self.LiveFeedbackAsked = False
 
+        # self.mic_img =  ctk.CTkImage(file="gui/resources/mic-microphone-icon.png")
+
         self.BuildLayout()
         self.SetInputEnabled(False)
 
@@ -73,8 +75,11 @@ class SessionPage(ctk.CTkFrame):
         Title = ctk.CTkLabel(
             Header,
             text="Journal.AI",
-            font=ctk.CTkFont(size=24, weight="bold"),
-            text_color=Theme["button_text"],
+            font=ctk.CTkFont(
+                family="SF Pro Display",
+                size=30,
+                weight="bold"
+            )
         )
         Title.grid(row=0, column=0, padx=18, pady=14, sticky="w")
 
@@ -86,6 +91,7 @@ class SessionPage(ctk.CTkFrame):
             values=["Study", "Work", "General"],
             variable=self.ReflectionVar,
             width=230,
+            height=34,
             fg_color=Theme["panel_alt"],
             selected_color=Theme["accent"],
             selected_hover_color=Theme["button_hover"],
@@ -157,13 +163,18 @@ class SessionPage(ctk.CTkFrame):
         )
         self.HistoryButton.grid(row=0, column=5)
 
-        Main = ctk.CTkFrame(self, corner_radius=0, fg_color=Theme["app_bg"])
+        Main = ctk.CTkFrame(self, corner_radius=20, fg_color=Theme["app_bg"])
         Main.grid(row=1, column=0, sticky="nsew")
-        Main.grid_columnconfigure(0, weight=3)
-        Main.grid_columnconfigure(1, weight=1)
+        Main.grid_columnconfigure(0, weight=5)
+        Main.grid_columnconfigure(1, weight=2)
         Main.grid_rowconfigure(0, weight=1)
 
-        ChatArea = ctk.CTkFrame(Main, fg_color=Theme["panel_bg"], border_color=Theme["border"], border_width=1)
+        ChatArea = ctk.CTkFrame(
+            Main,
+            fg_color="#111827",
+            corner_radius=28
+        )
+
         ChatArea.grid(row=0, column=0, padx=(18, 9), pady=18, sticky="nsew")
         ChatArea.grid_columnconfigure(0, weight=1)
         ChatArea.grid_rowconfigure(0, weight=1)
@@ -172,18 +183,32 @@ class SessionPage(ctk.CTkFrame):
         self.ChatScroll.grid(row=0, column=0, padx=10, pady=10, sticky="nsew")
         self.ChatScroll.grid_columnconfigure(0, weight=1)
 
-        InputArea = ctk.CTkFrame(ChatArea, fg_color="transparent")
+        # InputArea = ctk.CTkFrame(ChatArea, fg_color="transparent")
+        InputArea = ctk.CTkFrame(
+            ChatArea,
+            fg_color="transparent",
+            corner_radius=28,
+            height=90
+        )
         InputArea.grid(row=1, column=0, padx=10, pady=(0, 10), sticky="ew")
         InputArea.grid_columnconfigure(0, weight=1)
 
+        # self.AnswerBox = ctk.CTkTextbox(
+        #     InputArea,
+        #     height=76,
+        #     wrap="word",
+        #     font=ctk.CTkFont(size=18),
+        #     fg_color=Theme["input_bg"],
+        #     text_color=Theme["ink"],
+        # )
         self.AnswerBox = ctk.CTkTextbox(
             InputArea,
             height=76,
             wrap="word",
             font=ctk.CTkFont(size=18),
             fg_color=Theme["input_bg"],
-            border_color=Theme["border"],
-            border_width=1,
+            border_color="#FFF8EA",
+            border_width = 1,
             text_color=Theme["ink"],
         )
         self.AnswerBox.grid(row=0, column=0, padx=(0, 10), sticky="ew")
@@ -199,7 +224,7 @@ class SessionPage(ctk.CTkFrame):
 
         self.MicButton = ctk.CTkButton(
             ButtonColumn,
-            text="Mic",
+            text="mic",
             width=104,
             command=self.RecordVoice,
             **QuietButtonStyle,
@@ -211,17 +236,20 @@ class SessionPage(ctk.CTkFrame):
 
         self.SubmitButton = ctk.CTkButton(
             ButtonColumn,
-            text="Submit",
-            width=104,
+            text="→",
+            width = 104,
+            height = 56,
+            corner_radius = 18,
+            fg_color="#4C7C93",
             command=self.SubmitTypedAnswer,
-            **PrimaryButtonStyle,
-            font=ctk.CTkFont(size=18),
+            font = ctk.CTkFont(size=28, weight="bold"),
         )
+
         self.SubmitButton.grid(row=1, column=0)
 
-        Side = ctk.CTkFrame(Main, fg_color=Theme["panel_bg"], border_color=Theme["border"], border_width=1)
+        Side = ctk.CTkFrame(Main,fg_color="#111827",corner_radius=28)
         Side.grid(row=0, column=1, padx=(9, 18), pady=18, sticky="nsew")
-        Side.grid_columnconfigure(0, weight=1)
+        # Side.grid_columnconfigure(0, weight=1)
 
         self.PreviewLabel = ctk.CTkLabel(
             Side,
@@ -230,7 +258,7 @@ class SessionPage(ctk.CTkFrame):
             height=240,
             fg_color=Theme["input_bg"],
             text_color=Theme["muted_ink"],
-            corner_radius=8,
+            corner_radius=22,
             font=ctk.CTkFont(size=18),
         )
         self.PreviewLabel.grid(row=0, column=0, padx=14, pady=(14, 10), sticky="ew")
@@ -273,8 +301,6 @@ class SessionPage(ctk.CTkFrame):
             height=265,
             wrap="word",
             fg_color=Theme["input_bg"],
-            border_color=Theme["border"],
-            border_width=1,
             text_color=Theme["ink"],
             font=ctk.CTkFont(
                 family="Verdana",
@@ -295,11 +321,14 @@ class SessionPage(ctk.CTkFrame):
         Dynamically resize existing chat bubbles when the window changes size.
         """
 
-        WrapLength = max(int(self.winfo_width() * 0.45), 300)
+        WrapLength=max(int(self.winfo_width() * 0.38), 360)
         for Bubble in self.ChatScroll.winfo_children():
             for Widget in Bubble.winfo_children():
                 if isinstance(Widget, ctk.CTkLabel):
                     Widget.configure(wraplength=WrapLength)
+        # Scale title font
+        NewSize = max(14, min(26, int(self.winfo_width() / 70)))
+        self.ResultTitle.configure(size=NewSize)
 
     def SetInputEnabled(self, Enabled):
         """
@@ -348,9 +377,11 @@ class SessionPage(ctk.CTkFrame):
         TextColor = Theme["ink"]
         Sticky = "e" if IsUser else "w"
 
-        Bubble = ctk.CTkFrame(self.ChatScroll, fg_color=BubbleColor, corner_radius=8)
-        Bubble.grid(row=Row, column=0, padx=10, pady=6, sticky="ew")
+        Bubble = ctk.CTkFrame(self.ChatScroll, fg_color=BubbleColor, corner_radius=20)
+        Bubble.grid(row=Row, column=0, padx=10, pady=6, sticky=Sticky)
         Bubble.grid_columnconfigure(0, weight=1)
+
+        Bubble.configure(width=min(int(self.winfo_width() * 0.55), 700))
 
         # Format the message shown in the chat
         # Changed the wrapping to make it responsive
@@ -358,8 +389,8 @@ class SessionPage(ctk.CTkFrame):
         Label = ctk.CTkLabel(
             Bubble,
             text=f"{Text}",
+            wraplength=600,
             justify="left",
-            wraplength=max(int(self.winfo_width() * 0.45), 300),
             text_color=TextColor,
             font=ctk.CTkFont("Verdana", size=19),
         )
@@ -650,8 +681,6 @@ class SessionPage(ctk.CTkFrame):
             Dialog,
             wrap="word",
             fg_color=Theme["input_bg"],
-            border_color=Theme["border"],
-            border_width=1,
             text_color=Theme["ink"],
         )
         NotesBox.grid(row=3, column=0, padx=18, pady=(0, 12), sticky="nsew")

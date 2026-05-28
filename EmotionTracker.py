@@ -123,7 +123,7 @@ class EmotionTracker:
         # Resolve the emotion checkpoint path by checking the direct argument first and config second.
         self.CheckpointPath = ConfigObject.ResolvePath(
             CheckpointPath or ConfigObject.Get("emotion.checkpointpath"),
-            "Modelweights/convnextv2/checkpoints/3.pt",
+            "Modelweights/convnextv2/checkpoints/best.pt",
         )
 
         # Resolve the YOLO face-detector weight path in the same way.
