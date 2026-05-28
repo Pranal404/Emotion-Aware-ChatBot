@@ -11,7 +11,7 @@ What this file does:
 
 Why this file exists:
 - Voice is a core part of the journaling assistant.
-- `JournalAssistBot.py` should not contain microphone, transcription, or playback details.
+- `JournalSession.py` should not contain microphone, transcription, or playback details.
 - Keeping voice logic in one file makes the main pipeline easier to understand.
 
 Why this version is simplified:
@@ -22,10 +22,10 @@ Why this version is simplified:
 - The only text-to-speech engine is `Kokoro`.
 
 How this file connects to the full app:
-1. `JournalAssistBot.py` creates `Voice = VoiceEngine(...)`.
-2. When the user should answer by voice, `JournalAssistBot.py` calls `Voice.Listen()`.
+1. `JournalSession.py` creates `Voice = VoiceEngine(...)`.
+2. When the user should answer by voice, `JournalSession.py` calls `Voice.Listen()`.
 3. `Listen()` records the microphone and returns transcribed text.
-4. When the assistant should speak, `JournalAssistBot.py` calls `Voice.Speak(Text)`.
+4. When the assistant should speak, `JournalSession.py` calls `Voice.Speak(Text)`.
 5. `Speak(Text)` generates local speech and plays it.
 
 Important Python syntax used here:
@@ -171,7 +171,7 @@ class VoiceEngine:
         Return the active voice backend name.
 
         Why this exists:
-        - `JournalAssistBot.py` stores this value in export metadata.
+        - `JournalSession.py` stores this value in export metadata.
         - Since this file is local-only, the answer is always `"local"`.
         """
 
@@ -672,7 +672,7 @@ class VoiceEngine:
             if Text:
                 print(f"You (voice): {Text}")
 
-            # Return the recognized text to `JournalAssistBot.py`.
+            # Return the recognized text to `JournalSession.py`.
             return Text
 
         # Always delete the temporary file, even when Whisper fails.

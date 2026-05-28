@@ -16,10 +16,9 @@ Why this file is now simpler:
 - This makes the control flow easier to read: build prompt, call API, use fallback if needed.
 
 How this file connects to the whole pipeline:
-1. `JournalAssistBot.py` creates `Llm = LLMClient()`.
-2. After each answer, `JournalAssistBot.py` calls `Llm.BuildTurnReply(...)`.
-3. If one follow-up is needed, `JournalAssistBot.py` calls `Llm.BuildFollowUpQuestion(...)`.
-4. At the end, `JournalAssistBot.py` calls `Llm.BuildFinalSummary(...)`.
+1. `JournalSession.py` creates `Llm = LLMClient()`.
+2. After each answer, `JournalSession.py` calls `Llm.BuildJournalCoachPrompt(...)`.
+3. At the end, `JournalSession.py` calls `Llm.BuildFinalSummary(...)`.
 5. This file returns plain text only; it does not control the webcam, voice, scoring, or exports.
 
 Important Python syntax used here:

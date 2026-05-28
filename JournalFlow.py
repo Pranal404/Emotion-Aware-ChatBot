@@ -1,9 +1,8 @@
 """
 Shared journal-flow helpers used by GUI session code.
 
-This keeps the GUI from depending on the terminal runner in
-`JournalAssistBot.py`. The terminal app can stay as its own entry point, while
-the GUI imports these neutral flow helpers.
+This keeps shared prompt and metadata helpers separate from the GUI page code.
+The GUI imports these neutral flow helpers through `JournalSession.py`.
 """
 
 

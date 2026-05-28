@@ -2,7 +2,7 @@
 Simple Ekman-based score engine for the emotion-aware journaling assistant.
 
 What this file does:
-1. It receives the user's answer text from `JournalAssistBot.py`.
+1. It receives the user's answer text from `JournalSession.py`.
 2. It receives the captured facial emotion summary from `EmotionTracker.py`.
 3. It maps the detected emotion to simple Ekman-style score values.
 4. It reads a few basic word hints from the user's text.
@@ -20,13 +20,13 @@ Why this version is simpler:
 - It uses only one scoring model: Ekman-style emotion categories.
 - It keeps only one text-analysis helper.
 - It keeps mismatch logic inside `AddTurn(...)` instead of spreading it across extra methods.
-- It still returns the same dictionary keys expected by `JournalAssistBot.py`, `LLMClient.py`, and `JournalExporter.py`.
+- It still returns the same dictionary keys expected by `JournalSession.py`, `LLMClient.py`, and `JournalExporter.py`.
 
 How this file connects to the whole pipeline:
-1. `JournalAssistBot.py` creates `Scorer = JournalScorer()`.
-2. After each answer, `JournalAssistBot.py` calls `Scorer.AddTurn(...)`.
+1. `JournalSession.py` creates `Scorer = JournalScorer()`.
+2. After each answer, `JournalSession.py` calls `Scorer.AddTurn(...)`.
 3. `AddTurn(...)` returns one `TurnRecord` dictionary.
-4. The turn record goes to the LLM, terminal output, and final DOCX export.
+4. The turn record goes to the LLM, GUI session history, and final export.
 5. Whenever the app needs current totals, it calls `Scorer.CurrentScores()`.
 
 Important Python syntax used here:

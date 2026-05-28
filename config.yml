@@ -1,7 +1,7 @@
 openrouter:
   textmodel: openrouter/free
-  #textmodel: google/gemini-2.5-flash-lite
-  #textmodel: openai/gpt-4.1-mini
+  textmodel: google/gemini-2.5-flash-lite
+  textmodel: openai/gpt-4.1-mini
 
 voice:
   recordseconds: 8
@@ -20,7 +20,7 @@ scoring:
   mode: ekman
 
 emotion:
-  checkpointpath: Modelweights/convnextv2tiny/best.pt
+  checkpointpath: Modelweights/convnextv2_tiny/best.pt
   yoloweightspath: Modelweights/Yolo/yolov8n-face.pt
   cameraindex: 0
   display: true
