@@ -46,6 +46,11 @@ class SessionPage(ctk.CTkFrame):
         self.LiveEvaluationVar = ctk.IntVar(value=0)
         self.LiveFeedbackAsked = False
 
+        self.ResultFont = ctk.CTkFont(
+            family="Verdana",
+            size=18
+        )
+
         # self.mic_img =  ctk.CTkImage(file="gui/resources/mic-microphone-icon.png")
 
         self.BuildLayout()
@@ -287,13 +292,20 @@ class SessionPage(ctk.CTkFrame):
         )
         self.LiveEvaluationSwitch.grid(row=5, column=0, padx=14, pady=(8, 2), sticky="w")
 
+        self.ResultTitleFont = ctk.CTkFont(
+            family="SF Pro Display",
+            size=19,
+            weight="bold"
+        )
+
         self.ResultTitle = ctk.CTkLabel(
             Side,
             text="Session result",
-            font=ctk.CTkFont(size=19, weight="bold"),
+            font=self.ResultTitleFont,
             anchor="w",
             text_color=Theme["ink"],
         )
+
         self.ResultTitle.grid(row=6, column=0, padx=14, pady=(18, 4), sticky="ew")
 
         self.ResultBox = ctk.CTkTextbox(
@@ -302,10 +314,7 @@ class SessionPage(ctk.CTkFrame):
             wrap="word",
             fg_color=Theme["input_bg"],
             text_color=Theme["ink"],
-            font=ctk.CTkFont(
-                family="Verdana",
-                size=18
-            ),
+            font=self.ResultFont,
         )
         self.ResultBox.grid(row=7, column=0, padx=14, pady=(0, 14), sticky="nsew")
         Side.grid_rowconfigure(7, weight=1)
@@ -327,8 +336,11 @@ class SessionPage(ctk.CTkFrame):
                 if isinstance(Widget, ctk.CTkLabel):
                     Widget.configure(wraplength=WrapLength)
         # Scale title font
-        NewSize = max(14, min(26, int(self.winfo_width() / 70)))
-        self.ResultTitle.configure(size=NewSize)
+        NewSize = max(16, min(24, int(self.winfo_width() / 85)))
+        self.ResultTitleFont.configure(size=NewSize)
+
+        ResultFontSize = max(15, min(22, int(self.winfo_width() / 95)))
+        self.ResultFont.configure(size=ResultFontSize)
 
     def SetInputEnabled(self, Enabled):
         """
