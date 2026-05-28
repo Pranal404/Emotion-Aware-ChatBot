@@ -1,7 +1,7 @@
 openrouter:
   textmodel: openrouter/free
-  chatmodel: google/gemini-2.5-flash-lite
-  summarymodel: openai/gpt-4.1-mini
+  #textmodel: google/gemini-2.5-flash-lite
+  #textmodel: openai/gpt-4.1-mini
 
 voice:
   recordseconds: 8
