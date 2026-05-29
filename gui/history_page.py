@@ -52,10 +52,10 @@ class HistoryPage(ctk.CTkFrame):
         Title = ctk.CTkLabel(
             Header,
             text="Journal.AI",
-            font=ctk.CTkFont(size=24, weight="bold"),
+            font=ctk.CTkFont(size=28, weight="bold"),
             text_color=Theme["button_text"],
         )
-        Title.grid(row=0, column=0, padx=18, pady=14, sticky="w")
+        Title.grid(row=0, column=0, padx=20, pady=14, sticky="w")
 
         BackButton = ctk.CTkButton(
             Header,
@@ -64,30 +64,29 @@ class HistoryPage(ctk.CTkFrame):
             command=self.App.ShowSessionPage,
             **SecondaryButtonStyle,
         )
-        BackButton.grid(row=0, column=1, padx=(0, 18), pady=12, sticky="e")
+        BackButton.grid(row=0, column=1, padx=(0, 20), pady=12, sticky="e")
 
-        Stats = ctk.CTkFrame(self, fg_color=Theme["panel_bg"], border_color=Theme["border"], border_width=1)
+        Stats = ctk.CTkFrame(self, fg_color="transparent")
         Stats.grid(row=1, column=0, padx=18, pady=(18, 0), sticky="ew")
         Stats.grid_columnconfigure((0, 1, 2, 3), weight=1)
 
-        self.TotalEntriesLabel = ctk.CTkLabel(Stats, text="Entries: 0", text_color=Theme["ink"])
-        self.TotalEntriesLabel.grid(row=0, column=0, padx=12, pady=10)
-
-        self.JournalDaysLabel = ctk.CTkLabel(Stats, text="Journal days: 0", text_color=Theme["ink"])
-        self.JournalDaysLabel.grid(row=0, column=1, padx=12, pady=10)
-
-        self.CurrentStreakLabel = ctk.CTkLabel(Stats, text="Current streak: 0", text_color=Theme["ink"])
-        self.CurrentStreakLabel.grid(row=0, column=2, padx=12, pady=10)
-
-        self.LongestStreakLabel = ctk.CTkLabel(Stats, text="Longest streak: 0", text_color=Theme["ink"])
-        self.LongestStreakLabel.grid(row=0, column=3, padx=12, pady=10)
+        self.TotalEntriesLabel = self.BuildStatTile(Stats, 0, "Entries: 0")
+        self.JournalDaysLabel = self.BuildStatTile(Stats, 1, "Journal days: 0")
+        self.CurrentStreakLabel = self.BuildStatTile(Stats, 2, "Current streak: 0")
+        self.LongestStreakLabel = self.BuildStatTile(Stats, 3, "Longest streak: 0")
 
         Body = ctk.CTkFrame(self, corner_radius=0, fg_color=Theme["app_bg"])
         Body.grid(row=2, column=0, sticky="nsew")
         Body.grid_columnconfigure(0, weight=1)
         Body.grid_rowconfigure(0, weight=1)
 
-        CalendarPanel = ctk.CTkFrame(Body, fg_color=Theme["panel_bg"], border_color=Theme["border"], border_width=1)
+        CalendarPanel = ctk.CTkFrame(
+            Body,
+            fg_color=Theme["panel_bg"],
+            border_color=Theme["border"],
+            border_width=1,
+            corner_radius=18,
+        )
         CalendarPanel.grid(row=0, column=0, padx=18, pady=18, sticky="nsew")
         CalendarPanel.grid_columnconfigure(0, weight=1)
         CalendarPanel.grid_rowconfigure(1, weight=1)
@@ -98,8 +97,9 @@ class HistoryPage(ctk.CTkFrame):
 
         PrevButton = ctk.CTkButton(
             CalendarHeader,
-            text="Previous",
-            width=92,
+            text="<",
+            width=44,
+            height=32,
             command=self.PreviousMonth,
             **QuietButtonStyle,
         )
@@ -108,15 +108,16 @@ class HistoryPage(ctk.CTkFrame):
         self.MonthTitle = ctk.CTkLabel(
             CalendarHeader,
             text="",
-            font=ctk.CTkFont(size=18, weight="bold"),
+            font=ctk.CTkFont(size=20, weight="bold"),
             text_color=Theme["ink"],
         )
         self.MonthTitle.grid(row=0, column=1)
 
         NextButton = ctk.CTkButton(
             CalendarHeader,
-            text="Next",
-            width=92,
+            text=">",
+            width=44,
+            height=32,
             command=self.NextMonth,
             **QuietButtonStyle,
         )
@@ -131,8 +132,33 @@ class HistoryPage(ctk.CTkFrame):
             CalendarPanel,
             text="Click a highlighted date to open that journal entry.",
             text_color=Theme["muted_ink"],
+            font=ctk.CTkFont(size=13),
         )
         self.CalendarStatusLabel.grid(row=2, column=0, padx=12, pady=(0, 12), sticky="w")
+
+    def BuildStatTile(self, Parent, Column, Text):
+        """
+        Create one compact consistency-stat tile.
+        """
+
+        Tile = ctk.CTkFrame(
+            Parent,
+            fg_color=Theme["panel_bg"],
+            border_color=Theme["border"],
+            border_width=1,
+            corner_radius=12,
+        )
+        Tile.grid(row=0, column=Column, padx=6, pady=0, sticky="ew")
+        Tile.grid_columnconfigure(0, weight=1)
+
+        Label = ctk.CTkLabel(
+            Tile,
+            text=Text,
+            text_color=Theme["ink"],
+            font=ctk.CTkFont(size=15, weight="bold"),
+        )
+        Label.grid(row=0, column=0, padx=12, pady=12)
+        return Label
 
     def Refresh(self):
         """
@@ -203,6 +229,10 @@ class HistoryPage(ctk.CTkFrame):
                     "fg_color": Color,
                     "hover_color": HoverColor,
                     "text_color": TextColor,
+                    "corner_radius": 10,
+                    "border_width": 1,
+                    "border_color": Theme["border"],
+                    "font": ctk.CTkFont(size=14, weight="bold" if Sessions else "normal"),
                     "command": lambda Day=DayNumber: self.OpenDateDetails(Day),
                 }
 
@@ -258,7 +288,7 @@ class HistoryPage(ctk.CTkFrame):
         )
         CloseButton.grid(row=0, column=1, padx=18, pady=12, sticky="e")
 
-        Body = ctk.CTkScrollableFrame(Popup, fg_color=Theme["input_bg"])
+        Body = ctk.CTkScrollableFrame(Popup, fg_color=Theme["input_bg"], corner_radius=14)
         Body.grid(row=1, column=0, padx=18, pady=18, sticky="nsew")
         Body.grid_columnconfigure(0, weight=1)
 
@@ -271,7 +301,13 @@ class HistoryPage(ctk.CTkFrame):
         """
 
         Row = len(Parent.winfo_children())
-        Card = ctk.CTkFrame(Parent, fg_color=Theme["panel_bg"], border_color=Theme["border"], border_width=1)
+        Card = ctk.CTkFrame(
+            Parent,
+            fg_color=Theme["panel_bg"],
+            border_color=Theme["border"],
+            border_width=1,
+            corner_radius=14,
+        )
         Card.grid(row=Row, column=0, padx=10, pady=8, sticky="ew")
         Card.grid_columnconfigure(0, weight=1)
 
@@ -287,10 +323,10 @@ class HistoryPage(ctk.CTkFrame):
         Title = ctk.CTkLabel(
             Card,
             text=TitleText,
-            font=ctk.CTkFont(weight="bold"),
+            font=ctk.CTkFont(size=16, weight="bold"),
             text_color=Theme["ink"],
         )
-        Title.grid(row=0, column=0, padx=12, pady=(10, 4), sticky="w")
+        Title.grid(row=0, column=0, padx=14, pady=(12, 4), sticky="w")
 
         EntryTitle = ctk.CTkLabel(
             Card,
@@ -298,7 +334,7 @@ class HistoryPage(ctk.CTkFrame):
             font=ctk.CTkFont(size=15, weight="bold"),
             text_color=Theme["ink"],
         )
-        EntryTitle.grid(row=1, column=0, padx=12, pady=(8, 2), sticky="w")
+        EntryTitle.grid(row=1, column=0, padx=14, pady=(8, 2), sticky="w")
 
         EntryLabel = ctk.CTkLabel(
             Card,
@@ -306,8 +342,9 @@ class HistoryPage(ctk.CTkFrame):
             wraplength=820,
             justify="left",
             text_color=Theme["ink"],
+            font=ctk.CTkFont(size=14),
         )
-        EntryLabel.grid(row=2, column=0, padx=12, pady=(0, 10), sticky="w")
+        EntryLabel.grid(row=2, column=0, padx=14, pady=(0, 10), sticky="w")
 
         StatsText = FormatStats(Scores)
         StatsTitle = ctk.CTkLabel(
@@ -316,15 +353,16 @@ class HistoryPage(ctk.CTkFrame):
             font=ctk.CTkFont(size=15, weight="bold"),
             text_color=Theme["ink"],
         )
-        StatsTitle.grid(row=3, column=0, padx=12, pady=(4, 2), sticky="w")
+        StatsTitle.grid(row=3, column=0, padx=14, pady=(4, 2), sticky="w")
 
         StatsLabel = ctk.CTkLabel(
             Card,
             text=StatsText,
             justify="left",
             text_color=Theme["muted_ink"],
+            font=ctk.CTkFont(size=13),
         )
-        StatsLabel.grid(row=4, column=0, padx=12, pady=(0, 10), sticky="w")
+        StatsLabel.grid(row=4, column=0, padx=14, pady=(0, 10), sticky="w")
 
         ReminderTitle = ctk.CTkLabel(
             Card,
@@ -332,7 +370,7 @@ class HistoryPage(ctk.CTkFrame):
             font=ctk.CTkFont(size=15, weight="bold"),
             text_color=Theme["ink"],
         )
-        ReminderTitle.grid(row=5, column=0, padx=12, pady=(4, 2), sticky="w")
+        ReminderTitle.grid(row=5, column=0, padx=14, pady=(4, 2), sticky="w")
 
         ReminderLabel = ctk.CTkLabel(
             Card,
@@ -340,8 +378,9 @@ class HistoryPage(ctk.CTkFrame):
             wraplength=820,
             justify="left",
             text_color=Theme["ink"],
+            font=ctk.CTkFont(size=14),
         )
-        ReminderLabel.grid(row=6, column=0, padx=12, pady=(0, 12), sticky="w")
+        ReminderLabel.grid(row=6, column=0, padx=14, pady=(0, 14), sticky="w")
 
     def PreviousMonth(self):
         """

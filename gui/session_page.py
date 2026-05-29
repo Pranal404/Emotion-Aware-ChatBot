@@ -9,7 +9,7 @@ import threading
 import tkinter
 
 import cv2
-from PIL import Image
+from PIL import Image, ImageTk
 import customtkinter as ctk
 
 from JournalSession import JournalSession
@@ -36,6 +36,7 @@ class SessionPage(ctk.CTkFrame):
         self.App = App
         self.Session = None
         self.PreviewImage = None
+        self.PreviewPhoto = None
         self.IsBusy = False
         self.PreviewLoopStarted = False
         self.PreviewAfterId = None
@@ -82,30 +83,31 @@ class SessionPage(ctk.CTkFrame):
             text="Journal.AI",
             font=ctk.CTkFont(
                 family="SF Pro Display",
-                size=30,
+                size=28,
                 weight="bold"
-            )
+            ),
+            text_color=Theme["button_text"],
         )
-        Title.grid(row=0, column=0, padx=18, pady=14, sticky="w")
+        Title.grid(row=0, column=0, padx=20, pady=14, sticky="w")
 
         Controls = ctk.CTkFrame(Header, fg_color="transparent")
-        Controls.grid(row=0, column=1, padx=18, pady=10, sticky="e")
+        Controls.grid(row=0, column=1, padx=20, pady=12, sticky="e")
 
         self.ReflectionControl = ctk.CTkSegmentedButton(
             Controls,
             values=["Study", "Work", "General"],
             variable=self.ReflectionVar,
-            width=230,
-            height=34,
+            width=214,
+            height=32,
             fg_color=Theme["panel_alt"],
             selected_color=Theme["accent"],
             selected_hover_color=Theme["button_hover"],
             unselected_color=Theme["panel_alt"],
-            unselected_hover_color=Theme["border"],
+            unselected_hover_color=Theme["calendar_empty_hover"],
             text_color=Theme["ink"],
-            font=ctk.CTkFont(family="Verdana", size=16, weight="bold"),
+            font=ctk.CTkFont(family="Verdana", size=13, weight="bold"),
         )
-        self.ReflectionControl.grid(row=0, column=0, padx=(0, 10))
+        self.ReflectionControl.grid(row=0, column=0, padx=(0, 8))
 
         # Buttons for input controls --> Text, voice or hybrid
 
@@ -113,30 +115,31 @@ class SessionPage(ctk.CTkFrame):
             Controls,
             values=["text", "voice", "hybrid"],
             variable=self.ModeVar,
-            width=220,
+            width=194,
+            height=32,
             fg_color=Theme["panel_alt"],
             selected_color=Theme["accent"],
             selected_hover_color=Theme["button_hover"],
             unselected_color=Theme["panel_alt"],
-            unselected_hover_color=Theme["border"],
+            unselected_hover_color=Theme["calendar_empty_hover"],
             text_color=Theme["ink"],
-            font=ctk.CTkFont(family="Verdana", size=18, weight="bold"),
+            font=ctk.CTkFont(family="Verdana", size=13, weight="bold"),
         )
-        self.ModeControl.grid(row=0, column=1, padx=(0, 10))
+        self.ModeControl.grid(row=0, column=1, padx=(0, 8))
 
         # Voice option
 
         self.VoiceSwitch = ctk.CTkSwitch(
             Controls,
-            text="Voice",
+            text="Speak",
             variable=self.VoiceOutputVar,
             text_color=Theme["button_text"],
             button_color=Theme["button_text"],
             button_hover_color=Theme["panel_alt"],
             progress_color=Theme["accent"],
-            font=ctk.CTkFont(family="Verdana", size=18, weight="bold"),
+            font=ctk.CTkFont(family="Verdana", size=13, weight="bold"),
         )
-        self.VoiceSwitch.grid(row=0, column=2, padx=(0, 10))
+        self.VoiceSwitch.grid(row=0, column=2, padx=(0, 8))
 
         # Start session button
 
@@ -147,7 +150,7 @@ class SessionPage(ctk.CTkFrame):
             command=self.StartSession,
             **StartButtonStyle,
         )
-        self.StartButton.grid(row=0, column=3, padx=(0, 10))
+        self.StartButton.grid(row=0, column=3, padx=(0, 8))
 
         self.FinishButton = ctk.CTkButton(
             Controls,
@@ -157,7 +160,7 @@ class SessionPage(ctk.CTkFrame):
             state="disabled",
             **FinishButtonStyle,
         )
-        self.FinishButton.grid(row=0, column=4, padx=(0, 10))
+        self.FinishButton.grid(row=0, column=4, padx=(0, 8))
 
         self.HistoryButton = ctk.CTkButton(
             Controls,
@@ -168,7 +171,7 @@ class SessionPage(ctk.CTkFrame):
         )
         self.HistoryButton.grid(row=0, column=5)
 
-        Main = ctk.CTkFrame(self, corner_radius=20, fg_color=Theme["app_bg"])
+        Main = ctk.CTkFrame(self, corner_radius=0, fg_color=Theme["app_bg"])
         Main.grid(row=1, column=0, sticky="nsew")
         Main.grid_columnconfigure(0, weight=5)
         Main.grid_columnconfigure(1, weight=2)
@@ -176,15 +179,21 @@ class SessionPage(ctk.CTkFrame):
 
         ChatArea = ctk.CTkFrame(
             Main,
-            fg_color="#111827",
-            corner_radius=28
+            fg_color=Theme["panel_bg"],
+            corner_radius=18,
+            border_color=Theme["border"],
+            border_width=1,
         )
 
         ChatArea.grid(row=0, column=0, padx=(18, 9), pady=18, sticky="nsew")
         ChatArea.grid_columnconfigure(0, weight=1)
         ChatArea.grid_rowconfigure(0, weight=1)
 
-        self.ChatScroll = ctk.CTkScrollableFrame(ChatArea, fg_color=Theme["input_bg"])
+        self.ChatScroll = ctk.CTkScrollableFrame(
+            ChatArea,
+            fg_color=Theme["input_bg"],
+            corner_radius=14,
+        )
         self.ChatScroll.grid(row=0, column=0, padx=10, pady=10, sticky="nsew")
         self.ChatScroll.grid_columnconfigure(0, weight=1)
 
@@ -210,10 +219,11 @@ class SessionPage(ctk.CTkFrame):
             InputArea,
             height=76,
             wrap="word",
-            font=ctk.CTkFont(size=18),
+            font=ctk.CTkFont(size=16),
             fg_color=Theme["input_bg"],
-            border_color="#FFF8EA",
-            border_width = 1,
+            border_color=Theme["border"],
+            border_width=1,
+            corner_radius=12,
             text_color=Theme["ink"],
         )
         self.AnswerBox.grid(row=0, column=0, padx=(0, 10), sticky="ew")
@@ -229,11 +239,12 @@ class SessionPage(ctk.CTkFrame):
 
         self.MicButton = ctk.CTkButton(
             ButtonColumn,
-            text="mic",
+            text="●",
             width=104,
+            height=32,
             command=self.RecordVoice,
             **QuietButtonStyle,
-            font=ctk.CTkFont(size=18),
+            font=ctk.CTkFont(size=18, weight="bold"),
         )
         self.MicButton.grid(row=0, column=0, pady=(0, 8))
 
@@ -241,44 +252,70 @@ class SessionPage(ctk.CTkFrame):
 
         self.SubmitButton = ctk.CTkButton(
             ButtonColumn,
-            text="→",
-            width = 104,
-            height = 56,
-            corner_radius = 18,
-            fg_color="#4C7C93",
+            text="➤",
+            width=104,
+            height=44,
+            corner_radius=12,
+            fg_color=Theme["button"],
+            hover_color=Theme["button_hover"],
+            text_color=Theme["button_text"],
             command=self.SubmitTypedAnswer,
-            font = ctk.CTkFont(size=28, weight="bold"),
+            font=ctk.CTkFont(size=22, weight="bold"),
         )
 
         self.SubmitButton.grid(row=1, column=0)
 
-        Side = ctk.CTkFrame(Main,fg_color="#111827",corner_radius=28)
+        Side = ctk.CTkFrame(
+            Main,
+            fg_color=Theme["panel_bg"],
+            corner_radius=18,
+            border_color=Theme["border"],
+            border_width=1,
+        )
         Side.grid(row=0, column=1, padx=(9, 18), pady=18, sticky="nsew")
-        # Side.grid_columnconfigure(0, weight=1)
+        Side.grid_columnconfigure(0, weight=1)
 
-        self.PreviewLabel = ctk.CTkLabel(
+        PreviewFrame = ctk.CTkFrame(
             Side,
-            text="Webcam preview will appear after starting.",
             width=360,
             height=240,
             fg_color=Theme["input_bg"],
-            text_color=Theme["muted_ink"],
-            corner_radius=22,
-            font=ctk.CTkFont(size=18),
+            corner_radius=14,
         )
-        self.PreviewLabel.grid(row=0, column=0, padx=14, pady=(14, 10), sticky="ew")
+        PreviewFrame.grid(row=0, column=0, padx=14, pady=(14, 10), sticky="ew")
+        PreviewFrame.grid_columnconfigure(0, weight=1)
+        PreviewFrame.grid_rowconfigure(0, weight=1)
+        PreviewFrame.grid_propagate(False)
 
-        self.StatusLabel = ctk.CTkLabel(Side, text="Status: READY", anchor="w", text_color=Theme["ink"], font=ctk.CTkFont(size=18))
-        self.StatusLabel.grid(row=1, column=0, padx=14, pady=(2, 2), sticky="ew")
+        self.PreviewLabel = tkinter.Label(
+            PreviewFrame,
+            text="Webcam preview will appear after starting.",
+            bg=Theme["input_bg"],
+            fg=Theme["muted_ink"],
+            font=("Verdana", 15),
+            bd=0,
+            highlightthickness=0,
+            wraplength=320,
+        )
+        self.PreviewLabel.grid(row=0, column=0, sticky="nsew")
 
-        self.ProgressLabel = ctk.CTkLabel(Side, text="Question: -", anchor="w", text_color=Theme["ink"], font=ctk.CTkFont(size=18))
-        self.ProgressLabel.grid(row=2, column=0, padx=14, pady=2, sticky="ew")
+        InfoPanel = ctk.CTkFrame(Side, fg_color=Theme["panel_alt"], corner_radius=12)
+        InfoPanel.grid(row=1, column=0, padx=14, pady=(0, 8), sticky="ew")
+        InfoPanel.grid_columnconfigure(0, weight=1)
 
-        self.EmotionLabel = ctk.CTkLabel(Side, text="Emotion: -", anchor="w", text_color=Theme["ink"], font=ctk.CTkFont(size=18))
-        self.EmotionLabel.grid(row=3, column=0, padx=14, pady=2, sticky="ew")
+        InfoFont = ctk.CTkFont(size=14)
 
-        self.FaceLabel = ctk.CTkLabel(Side, text="Face detected: -", anchor="w", text_color=Theme["ink"], font=ctk.CTkFont(size=18))
-        self.FaceLabel.grid(row=4, column=0, padx=14, pady=2, sticky="ew")
+        self.StatusLabel = ctk.CTkLabel(InfoPanel, text="Status: Ready", anchor="w", text_color=Theme["ink"], font=InfoFont)
+        self.StatusLabel.grid(row=0, column=0, padx=12, pady=(10, 2), sticky="ew")
+
+        self.ProgressLabel = ctk.CTkLabel(InfoPanel, text="Entry: -", anchor="w", text_color=Theme["muted_ink"], font=InfoFont)
+        self.ProgressLabel.grid(row=1, column=0, padx=12, pady=2, sticky="ew")
+
+        self.EmotionLabel = ctk.CTkLabel(InfoPanel, text="Emotion: -", anchor="w", text_color=Theme["muted_ink"], font=InfoFont)
+        self.EmotionLabel.grid(row=2, column=0, padx=12, pady=2, sticky="ew")
+
+        self.FaceLabel = ctk.CTkLabel(InfoPanel, text="Face detected: -", anchor="w", text_color=Theme["muted_ink"], font=InfoFont)
+        self.FaceLabel.grid(row=3, column=0, padx=12, pady=(2, 10), sticky="ew")
 
         self.LiveEvaluationSwitch = ctk.CTkSwitch(
             Side,
@@ -288,13 +325,13 @@ class SessionPage(ctk.CTkFrame):
             button_color=Theme["button"],
             button_hover_color=Theme["button_hover"],
             progress_color=Theme["accent"],
-            font=ctk.CTkFont(size=18, weight="bold"),
+            font=ctk.CTkFont(size=14, weight="bold"),
         )
-        self.LiveEvaluationSwitch.grid(row=5, column=0, padx=14, pady=(8, 2), sticky="w")
+        self.LiveEvaluationSwitch.grid(row=2, column=0, padx=14, pady=(0, 4), sticky="w")
 
         self.ResultTitleFont = ctk.CTkFont(
             family="SF Pro Display",
-            size=19,
+            size=18,
             weight="bold"
         )
 
@@ -306,7 +343,7 @@ class SessionPage(ctk.CTkFrame):
             text_color=Theme["ink"],
         )
 
-        self.ResultTitle.grid(row=6, column=0, padx=14, pady=(18, 4), sticky="ew")
+        self.ResultTitle.grid(row=3, column=0, padx=14, pady=(14, 4), sticky="ew")
 
         self.ResultBox = ctk.CTkTextbox(
             Side,
@@ -314,10 +351,13 @@ class SessionPage(ctk.CTkFrame):
             wrap="word",
             fg_color=Theme["input_bg"],
             text_color=Theme["ink"],
+            border_color=Theme["border"],
+            border_width=1,
+            corner_radius=12,
             font=self.ResultFont,
         )
-        self.ResultBox.grid(row=7, column=0, padx=14, pady=(0, 14), sticky="nsew")
-        Side.grid_rowconfigure(7, weight=1)
+        self.ResultBox.grid(row=4, column=0, padx=14, pady=(0, 14), sticky="nsew")
+        Side.grid_rowconfigure(4, weight=1)
         self.SetResultText("Results will appear here after the session ends.")
 
         self.AddMessage(
@@ -330,16 +370,16 @@ class SessionPage(ctk.CTkFrame):
         Dynamically resize existing chat bubbles when the window changes size.
         """
 
-        WrapLength=max(int(self.winfo_width() * 0.38), 360)
+        WrapLength = max(int(self.winfo_width() * 0.40), 360)
         for Bubble in self.ChatScroll.winfo_children():
             for Widget in Bubble.winfo_children():
-                if isinstance(Widget, ctk.CTkLabel):
+                if isinstance(Widget, (ctk.CTkLabel, tkinter.Label)):
                     Widget.configure(wraplength=WrapLength)
         # Scale title font
-        NewSize = max(16, min(24, int(self.winfo_width() / 85)))
+        NewSize = max(16, min(20, int(self.winfo_width() / 90)))
         self.ResultTitleFont.configure(size=NewSize)
 
-        ResultFontSize = max(15, min(22, int(self.winfo_width() / 95)))
+        ResultFontSize = max(14, min(18, int(self.winfo_width() / 100)))
         self.ResultFont.configure(size=ResultFontSize)
 
     def SetInputEnabled(self, Enabled):
@@ -389,8 +429,8 @@ class SessionPage(ctk.CTkFrame):
         TextColor = Theme["ink"]
         Sticky = "e" if IsUser else "w"
 
-        Bubble = ctk.CTkFrame(self.ChatScroll, fg_color=BubbleColor, corner_radius=20)
-        Bubble.grid(row=Row, column=0, padx=10, pady=6, sticky=Sticky)
+        Bubble = ctk.CTkFrame(self.ChatScroll, fg_color=BubbleColor, corner_radius=14)
+        Bubble.grid(row=Row, column=0, padx=12, pady=8, sticky=Sticky)
         Bubble.grid_columnconfigure(0, weight=1)
 
         Bubble.configure(width=min(int(self.winfo_width() * 0.55), 700))
@@ -398,15 +438,19 @@ class SessionPage(ctk.CTkFrame):
         # Format the message shown in the chat
         # Changed the wrapping to make it responsive
 
-        Label = ctk.CTkLabel(
+        Label = tkinter.Label(
             Bubble,
             text=f"{Text}",
             wraplength=600,
             justify="left",
-            text_color=TextColor,
-            font=ctk.CTkFont("Verdana", size=19),
+            fg=TextColor,
+            bg=BubbleColor,
+            font=("Verdana", 15),
+            anchor="w",
+            bd=0,
+            highlightthickness=0,
         )
-        Label.grid(row=0, column=0, padx=12, pady=9, sticky=Sticky)
+        Label.grid(row=0, column=0, padx=16, pady=14, sticky="w")
 
         self.after(50, self.ScrollChatToBottom)
 
@@ -427,6 +471,29 @@ class SessionPage(ctk.CTkFrame):
         if Canvas is not None:
             Canvas.yview_moveto(1.0)
 
+    def SetPreviewPlaceholder(self, Text):
+        """
+        Clear the webcam image while keeping the old Tk image alive during detach.
+        """
+
+        OldPhoto = self.PreviewPhoto
+        self.PreviewLabel.configure(image="", text=Text)
+        self.PreviewImage = None
+        self.PreviewPhoto = None
+        return OldPhoto
+
+    def SetPreviewFrame(self, Frame):
+        """
+        Replace the webcam preview image without briefly deleting the active image.
+        """
+
+        Frame = cv2.cvtColor(Frame, cv2.COLOR_BGR2RGB)
+        ImageObject = Image.fromarray(Frame).resize((360, 240))
+        NewPreviewPhoto = ImageTk.PhotoImage(ImageObject)
+        self.PreviewLabel.configure(image=NewPreviewPhoto, text="")
+        self.PreviewImage = ImageObject
+        self.PreviewPhoto = NewPreviewPhoto
+
     def StartSession(self):
         """
         Start a new journal session in a background thread.
@@ -436,8 +503,10 @@ class SessionPage(ctk.CTkFrame):
         if self.IsBusy:
             return
 
-        if self.Session and not self.Session.Finished:
-            self.Session.Stop()
+        OldSession = self.Session
+        self.Session = None
+        if OldSession is not None:
+            OldSession.Stop()
 
         self.SetResultText("Results will appear here after the session ends.")
         self.StartButton.configure(text="Start session")
@@ -445,7 +514,7 @@ class SessionPage(ctk.CTkFrame):
         self.ModeControl.configure(state="disabled")
         self.VoiceSwitch.configure(state="disabled")
         self.LiveEvaluationSwitch.configure(state="disabled")
-        self.SetBusy(True, "starting models and webcam")
+        self.SetBusy(True, "Starting models and webcam")
 
         InputMode = self.ModeVar.get()
         VoiceOutput = bool(self.VoiceOutputVar.get())
@@ -454,8 +523,7 @@ class SessionPage(ctk.CTkFrame):
         self.LiveFeedbackAsked = False
 
         self.StopPreviewLoop()
-        self.PreviewLoopStarted = True
-        self.UpdatePreview()
+        self.SetPreviewPlaceholder("Starting webcam preview...")
 
         def Worker():
             try:
@@ -482,13 +550,14 @@ class SessionPage(ctk.CTkFrame):
         self.Session = Session
 
         self.FinishButton.configure(state="normal")
-        self.SetBusy(False, "session running")
+        self.SetBusy(False, "Session running")
         self.AddMessage("Assistant", "Session started. Webcam emotion tracking is active.")
         self.HandleSessionEvent(Event)
 
         # Start webcam preview
         self.StopPreviewLoop()
         self.PreviewLoopStarted = True
+        self.SetPreviewPlaceholder("Waiting for webcam frame...")
         self.UpdatePreview()
 
     def SubmitTypedAnswer(self):
@@ -509,12 +578,12 @@ class SessionPage(ctk.CTkFrame):
 
         Text = (Text or "").strip()
         if not Text:
-            self.StatusLabel.configure(text="Status: type an answer first")
+            self.StatusLabel.configure(text="Status: Type an answer first")
             return
 
         self.AnswerBox.delete("1.0", "end")
         self.AddMessage("You", Text)
-        self.SetBusy(True, "processing answer")
+        self.SetBusy(True, "Processing answer")
 
         def Worker():
             try:
@@ -534,7 +603,7 @@ class SessionPage(ctk.CTkFrame):
         if self.IsBusy or not self.Session:
             return
 
-        self.SetBusy(True, "recording voice answer")
+        self.SetBusy(True, "Recording voice answer")
 
         def Worker():
             try:
@@ -553,10 +622,10 @@ class SessionPage(ctk.CTkFrame):
 
         Transcript = (Transcript or "").strip()
         if not Transcript:
-            self.SetBusy(False, "voice transcription failed")
+            self.SetBusy(False, "Voice transcription failed")
             return
 
-        self.SetBusy(False, "voice transcript ready")
+        self.SetBusy(False, "Voice transcript ready")
         self.SubmitAnswer(Transcript, "voice")
 
     def OnTurnProcessed(self, Result):
@@ -564,7 +633,7 @@ class SessionPage(ctk.CTkFrame):
         Render the assistant reply and the next event.
         """
 
-        self.SetBusy(False, "session running")
+        self.SetBusy(False, "Session running")
 
         if Result.get("type") == "turn":
             Reply = Result.get("assistantreply", "")
@@ -586,7 +655,7 @@ class SessionPage(ctk.CTkFrame):
             QuestionText = Event.get("question", "")
             self.ProgressLabel.configure(text=f"Entry: {Event.get('questionindex', '-')}")
             self.AddMessage("Assistant", f"{Prefix}: {QuestionText}")
-            self.SetBusy(False, "waiting for your journal entry")
+            self.SetBusy(False, "Waiting for your journal entry")
             return
 
         if EventType == "finished":
@@ -604,7 +673,7 @@ class SessionPage(ctk.CTkFrame):
         if self.IsBusy or not self.Session:
             return
 
-        self.SetBusy(True, "generating final summary")
+        self.SetBusy(True, "Generating final summary")
 
         def Worker():
             try:
@@ -621,7 +690,7 @@ class SessionPage(ctk.CTkFrame):
         Display final scores and summary on page 1.
         """
 
-        self.SetBusy(False, "session complete")
+        self.SetBusy(False, "Session complete")
         self.SetInputEnabled(False)
         self.FinishButton.configure(state="disabled")
         self.StartButton.configure(text="Start session")
@@ -632,8 +701,7 @@ class SessionPage(ctk.CTkFrame):
 
         # Added logic to hide the camera feed after session finishes.
         self.StopPreviewLoop()
-        self.PreviewImage = None
-        self.PreviewLabel.configure(image="", text="Webcam preview stopped.")
+        self.SetPreviewPlaceholder("Webcam preview stopped.")
 
         SummaryText = FormatFinalResult(Event)
         self.SetResultText(SummaryText)
@@ -756,17 +824,15 @@ class SessionPage(ctk.CTkFrame):
         try:
             Frame = self.Session.GetPreviewFrame()
             if Frame is not None:
-
-                self.PreviewLabel.configure(text="")
-
-                Frame = cv2.cvtColor(Frame, cv2.COLOR_BGR2RGB)
-                ImageObject = Image.fromarray(Frame).resize((360, 240))
-                self.PreviewImage = ctk.CTkImage(
-                    light_image=ImageObject,
-                    dark_image=ImageObject,
-                    size=(360, 240),
-                )
-                self.PreviewLabel.configure(image=self.PreviewImage, text="")
+                self.SetPreviewFrame(Frame)
+            else:
+                Tracker = getattr(self.Session, "Tracker", None)
+                if Tracker is not None and not Tracker.Running:
+                    self.SetPreviewPlaceholder("Webcam unavailable.")
+                    self.StatusLabel.configure(text="Status: Webcam unavailable")
+                    self.PreviewLoopStarted = False
+                    self.PreviewAfterId = None
+                    return
 
             Emotion = self.Session.GetEmotionSnapshot()
             if Emotion:
@@ -801,7 +867,7 @@ class SessionPage(ctk.CTkFrame):
         Show background errors without crashing the GUI.
         """
 
-        self.SetBusy(False, "error")
+        self.SetBusy(False, "Error")
         if not self.Session or self.Session.Finished:
             self.ReflectionControl.configure(state="normal")
             self.ModeControl.configure(state="normal")
