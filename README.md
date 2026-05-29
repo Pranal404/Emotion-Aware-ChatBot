@@ -1,5 +1,7 @@
 # Journal.AI
 
+![Demo screenshot](Journaltheme.png)
+
 Journal.AI is an emotion-aware AI journaling system developed for the COMPSYS 731 Human-Robot Interaction project at the University of Auckland.
 Unlike traditional journaling, Journal.AI reduces the friction of writing by allowing users to naturally speak or type their thoughts while the system performs real-time emotional understanding and reflective conversation support.
 
